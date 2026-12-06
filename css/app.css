@@ -551,6 +551,29 @@ body.bgp-on .toast { bottom: calc(150px + var(--safe-b)); }
 .viewer.pane .v-zoom .icon-btn { width: 36px; height: 36px; }
 .viewer.pane .v-panel { position: absolute; left: 0; top: 0; bottom: 0; width: min(300px, 88%); box-shadow: 0 0 30px rgba(0,0,0,.4); border-inline-start: 0; }
 .split-area[data-n="3"] .v-top .icon-btn { width: 36px; height: 36px; }
+/* פס שינוי גודל בין התצוגות */
+.split-area { gap: 0; }
+.split-div { flex: none; position: relative; z-index: 5; background: #20272e; touch-action: none; display: flex; align-items: center; justify-content: center; outline: none; }
+.split-area.dir-row > .split-div { width: 6px; cursor: col-resize; }
+.split-area.dir-column > .split-div { height: 6px; cursor: row-resize; }
+.split-div::before { content: ''; position: absolute; inset: 0 -9px; }
+.split-area.dir-column > .split-div::before { inset: -9px 0; }
+.split-grip { display: block; border-radius: 3px; background: rgba(255,255,255,.4); transition: background .15s; }
+.split-area.dir-row > .split-div .split-grip { width: 3px; height: 44px; }
+.split-area.dir-column > .split-div .split-grip { height: 3px; width: 44px; }
+.split-div:hover .split-grip, .split-div:focus-visible .split-grip, .split-div.dragging .split-grip { background: var(--amber); }
+.split-div.dragging, .split-div:focus-visible { background: #2c3640; }
+.split-host.split-resizing { user-select: none; -webkit-user-select: none; }
+.split-host.split-resizing .split-slot { pointer-events: none; }
+.split-tip { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 20; background: rgba(31,41,51,.92); color: #fff; font-weight: 600; font-size: 14px; padding: 5px 12px; border-radius: 14px; pointer-events: none; direction: ltr; }
+.split-presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; }
+.sp-btn { background: #fff; border: 2px solid var(--line); border-radius: 10px; padding: 8px; cursor: pointer; }
+.sp-btn.sel { border-color: var(--amber); }
+.sp-btn:hover { border-color: var(--blue, #1d4e89); }
+.sp-prev { display: flex; gap: 3px; height: 64px; }
+.sp-prev.dir-column { flex-direction: column; }
+.sp-prev > span { min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; background: #dfe5eb; border-radius: 4px; font-size: 12px; color: #333; }
+.sp-prev > span.me { background: var(--amber); color: #1f2933; font-weight: 700; }
 
 /* ---------- גישה לפי עובד: בחירה מרובה ---------- */
 .wa-sel { position: sticky; top: -1px; z-index: 3; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
