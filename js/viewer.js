@@ -33,6 +33,7 @@ import { exportMeasurementsXlsx } from './xlsx-export.js';
 import { installCompare } from './viewer-compare.js';
 import { installZones } from './viewer-zones.js';
 import { installArea } from './viewer-area.js';
+import { installGroups } from './viewer-groups.js';
 import * as SH from './item-share-ui.js';
 import { SplitHost } from './split.js';
 
@@ -249,6 +250,8 @@ class Viewer {
   buildToolbar() {
     this.toolBtns = {};
     this.toolbar.textContent = '';
+    this.grpBtn = h('button', { class: 'tool grp-tool', title: tr('קבוצות סימונים: מה להציג ובאיזו קבוצה לסמן'), onclick: () => this.openPanel('groups') }, icon('layers', 22), h('span', {}, tr('קבוצות')));
+    this.toolbar.append(this.grpBtn, h('span', { class: 'tsep' }));
     for (const t of TOOLS) {
       if (t.sep) { this.toolbar.append(h('span', { class: 'tsep' })); continue; }
       const b = h('button', { class: 'tool', 'data-tool': t.id, title: t.label, onclick: () => this.setTool(t.id) }, icon(t.icon, 22), h('span', {}, t.label));
@@ -1104,7 +1107,9 @@ class Viewer {
   }
   // ---------- של מי הסימונים (מצב ענן) ----------
   // ברירת מחדל: מנהל רואה רק את שלו (ובוחר להוסיף עובדים); עובד רואה את מה שהגיע אליו (שלו + מה ששותף איתו)
-  itemShown(it) {
+  // מוצג = של כותב שבחרו להציג + בקבוצת סימונים שמוצגת (ראו viewer-groups.js). חל גם על הדפסה, ייצוא ושיתוף
+  itemShown(it) { return this.itemShownAuthor(it) && (it.layer === 'links' || this.grpOn(it.grp)); }
+  itemShownAuthor(it) {
     if (!isCloud() || it.layer === 'links' || !it.ownerId) return true;
     const f = prefs.authors;
     if (f === 'all') return true;
@@ -1159,7 +1164,7 @@ class Viewer {
       const cal = this.calFor(it);
       let value = null;
       if (cal && cal.mpu) value = measureValue(it, cal.mpu);
-      rows.push({ title: it.title || '', type: it.type, page: it.page, plan: this.plan?.name || '', value, owner: it.ownerId && it.ownerId !== mine ? owners.get(it.ownerId) || '' : '' });
+      rows.push({ title: it.title || '', type: it.type, page: it.page, plan: this.plan?.name || '', value, owner: it.ownerId && it.ownerId !== mine ? owners.get(it.ownerId) || '' : '', group: it.grp || '' });
     }
     if (!rows.length) { UI.toast(tr('אין מדידות לייצוא בתוכנית הזו')); return; }
     await exportMeasurementsXlsx(rows, tr('מדידות') + ' - ' + (this.plan?.name || ''));
@@ -1180,6 +1185,7 @@ class Viewer {
       this.gItems.append(node);
     }
     this.renderSel();
+    this.grpSync?.();
   }
   renderDraft() {
     this.gDraft.textContent = '';
@@ -1288,6 +1294,11 @@ class Viewer {
       if (type === 'path' && prefs.mseg) it.seg = 1;
     }
     if (type === 'link') { it.color = '#1d4e89'; it.width = 2 / sc; it.fontSize = 14 / sc; }
+    if (it.layer === 'markups' || it.layer === 'measurements') { // קבוצת הסימונים שבה מסמנים עכשיו
+      const g = this.grpActive();
+      if (g) it.grp = g;
+      if (!preview && !this.grpOn(g)) { this.grpSt().hidden.delete(g); this.grpSave(); this.grpSync(true); }
+    }
     return it;
   }
   async commitNew(d) {
@@ -1327,6 +1338,7 @@ class Viewer {
   async applyEntry(c, undo) {
     const list = c.multi ? (undo ? [...c.multi].reverse() : c.multi) : [c];
     for (const e of list) await (undo ? this.setItemState(e.after, e.before) : this.setItemState(e.before, e.after));
+    if (c.grpSt) this.grpRestore(undo ? c.grpSt.before : c.grpSt.after); // קבוצות סימונים (שינוי שם / מחיקה)
   }
   cmpHistActive() { const c = this.cmp; return !!(c && (this.cmpNoteMode || c.hist.length || c.redo.length)); }
   async undo() { if (this.cmpHistActive()) { this.cmpUndo(); return; } const c = this.history.pop(); if (!c) return; await this.applyEntry(c, true); this.redoStack.push(c); this.updateUndo(); }
@@ -1750,6 +1762,8 @@ class Viewer {
       this.thumbList = h('div', { class: 'thumb-list' });
       this.panel.append(this.thumbList);
       this.buildThumbs();
+    } else if (mode === 'groups') {
+      this.grpPanel(close);
     } else {
       this.searchInput = h('input', { type: 'search', placeholder: tr('חיפוש טקסט בתוכנית…'), enterKeyHint: 'search', value: this.search?.q || '' });
       this.searchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(this._st); this.runSearch(this.searchInput.value, true).then(() => { if (window.innerWidth < 800 && this.search?.matches.length) this.closePanel(); }); } });
@@ -1790,6 +1804,7 @@ class Viewer {
   }
   closePanel() {
     this.panel.classList.add('hidden');
+    this.grpBox = null;
     this.panelMode = null;
     this.updateSearchBar();
     this.el.classList.remove('panel-open');
@@ -2010,7 +2025,9 @@ class Viewer {
       const cb = h('input', { type: 'checkbox', checked: !!prefs.show[key], onchange: () => { prefs.show[key] = cb.checked; savePrefs(); this.renderItems(); } });
       return h('label', { class: 'check' }, cb, label);
     };
-    const parts = [mk('markups', tr('סימונים (חצים, קווים, טקסט…)')), mk('measurements', tr('מדידות')), mk('links', tr('קישורים בין תוכניות'))];
+    const parts = [mk('markups', tr('סימונים (חצים, קווים, טקסט…)')), mk('measurements', tr('מדידות')), mk('links', tr('קישורים בין תוכניות')),
+      h('button', { class: 'btn sm', onclick: () => { m?.close(true); if (!(this.panelMode === 'groups' && !this.panel.classList.contains('hidden'))) this.openPanel('groups'); } }, icon('layers', 16), tr('קבוצות סימונים (לוחות חשמל, שקעים…)'))];
+    let m = null;
     if (isCloud()) {
       const owners = [...new Set([...this.items.markups, ...this.items.measurements].map((it) => it.ownerId).filter(Boolean))];
       const me = CS.myId();
@@ -2033,7 +2050,7 @@ class Viewer {
       }
     }
     parts.push(h('p', { class: 'hint' }, tr('הסימונים, המדידות והקישורים נשמרים בנפרד מקובץ ה-PDF ואינם משנים אותו.')));
-    UI.modal({ title: tr('שכבות תצוגה'), body: h('div', { class: 'stack' }, ...parts), buttons: [{ text: tr('סגור'), kind: 'primary', value: true }] });
+    m = UI.openModal({ title: tr('שכבות תצוגה'), body: h('div', { class: 'stack' }, ...parts), buttons: [{ text: tr('סגור'), kind: 'primary', value: true }] });
   }
   moreMenu(anchor) {
     UI.menu(anchor, [
@@ -2043,6 +2060,7 @@ class Viewer {
       { label: tr('בחירת אזור: שמירה כתמונה / הדפסה'), icon: 'crop', onClick: () => this.setTool('region') },
       { label: this.cont ? tr('מצב עמוד בודד') : tr('גלילה רציפה (עמודים ברצף)'), icon: 'scroll', onClick: () => this.setCont(!this.cont) },
       { label: tr('זיהוי טקסט בסריקה (OCR)…'), icon: 'search', onClick: () => this.ocrDialog() },
+      { label: tr('קבוצות סימונים (מה להציג, באיזו קבוצה לסמן)'), icon: 'layers', onClick: () => this.openPanel('groups') },
       { label: tr('שכבות (הצגה/הסתרה)'), icon: 'layers', onClick: () => this.layersDialog() },
       ...(this.canShareHere() ? [{ label: tr('שיתוף סימונים עם עובדים…'), icon: 'users', onClick: () => SH.shareDialog(this) }] : []),
       { divider: true },
@@ -2063,7 +2081,7 @@ class Viewer {
     ]);
   }
   async clearPage() {
-    const list = this.items.markups.filter((i) => i.page === this.pageNum);
+    const list = this.items.markups.filter((i) => i.page === this.pageNum && this.grpOn(i.grp)); // סימונים בקבוצות מוסתרות לא נמחקים
     if (!list.length) { UI.toast(tr('אין סימונים בעמוד')); return; }
     if (!(await UI.confirmBox(tr('למחוק {0} סימונים בעמוד {1}? (מדידות וקישורים לא יימחקו)', list.length, this.pageNum), { danger: true, okText: tr('מחק') }))) return;
     const entries = list.map((it) => ({ before: clone(it), after: null }));
@@ -2133,3 +2151,4 @@ installCompare(Viewer);
 installZones(Viewer);
 installArea(Viewer);
 installPrint(Viewer, rotOf);
+installGroups(Viewer);

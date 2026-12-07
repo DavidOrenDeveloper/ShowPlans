@@ -45,6 +45,10 @@ export async function shareDialog(v, { preset } = {}) {
   if (sel) scopes.push({ id: 'sel', label: tr('הפריט הנבחר'), items: () => [sel.id] });
   scopes.push({ id: 'page', label: tr('כל הסימונים והמדידות בעמוד הזה'), items: () => shown().filter((it) => it.page === v.pageNum).map((i) => i.id) });
   scopes.push({ id: 'ver', label: tr('כל הסימונים והמדידות בתוכנית הזו (הגרסה הנוכחית)'), items: () => shown().map((i) => i.id) });
+  // קבוצות סימונים (viewer-groups.js): כל הסימונים בקבוצה, גם אם היא מוסתרת כרגע במסך
+  for (const g of (v.grpNames ? v.grpNames() : []).filter(Boolean)) {
+    scopes.push({ id: 'g:' + g, grp: g, label: tr('כל הסימונים בקבוצה "{0}" (הגרסה הנוכחית)', g), items: () => [...v.items.markups, ...v.items.measurements].filter((it) => it.grp === g && v.itemShownAuthor(it) && editableMine(it)).map((i) => i.id) });
+  }
   scopes.push({ id: 'a-plan', label: tr('כל הסימונים של הכותב בתוכנית הזו, גם החדשים שיווצרו'), author: true, plan: plan.id });
   if (folderId) scopes.push({ id: 'a-folder', label: tr('כל הסימונים של הכותב בתיקייה "{0}" ובכל מה שבתוכה', S.P.folders.get(folderId)?.name || ''), author: true, folder: folderId });
   if (isAdmin()) scopes.push({ id: 'a-all', label: tr('כל הסימונים של הכותב בכל התוכניות'), author: true });
@@ -90,7 +94,7 @@ export async function shareDialog(v, { preset } = {}) {
     const n = scope.items ? scope.items().length : 0;
     info.textContent = scope.author
       ? tr('ההרשאה חלה גם על סימונים עתידיים של הכותב באותו היקף, ואפשר לבטל אותה בכל רגע.')
-      : (n ? tr('יש {0} פריטים בהיקף הזה.', n) : tr('אין פריטים בהיקף הזה.'));
+      : (n ? tr('יש {0} פריטים בהיקף הזה.', n) : tr('אין פריטים בהיקף הזה.')) + (scope.grp ? ' ' + tr('סימונים שיתווספו לקבוצה בהמשך ישותפו רק אחרי שיתוף נוסף.') : '');
     list.replaceChildren(h('p', { class: 'hint' }, tr('טוען…')));
     const { cur, known } = await currentLevels();
     state.clear();

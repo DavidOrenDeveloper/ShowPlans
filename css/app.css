@@ -755,3 +755,29 @@ body.sync-bar-on .fab { bottom: calc(16px + var(--safe-b)); }
 .cmp-zones { display: flex; flex-direction: column; gap: 3px; width: 100%; }
 .cmp-reg .btn.sm { white-space: nowrap; }
 .cmp-reg .btn.reg-st { min-width: 0; }
+
+/* ---------- קבוצות סימונים ---------- */
+.grp-tool { position: relative; }
+.grp-tool.filtered::after { content: ''; position: absolute; top: 5px; inset-inline-end: 12px; width: 9px; height: 9px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 2px var(--ink); }
+.grp-chip { max-width: 220px; border-color: var(--line); }
+.grp-chip.set { border-color: var(--amber-d); background: #fffaf0; }
+.grp-chip-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.grp-hint { margin: 8px 0 4px; }
+.grp-bulk { display: flex; gap: 6px; padding: 4px 12px 8px; flex-wrap: wrap; }
+.grp-list { flex: 1; overflow: auto; padding: 0 8px 8px; display: flex; flex-direction: column; gap: 6px; }
+.grp-row { display: flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: var(--r); background: #fff; padding: 2px 4px; }
+.grp-row.act { border-color: var(--amber-d); box-shadow: inset 4px 0 0 var(--amber); }
+[dir="rtl"] .grp-row.act { box-shadow: inset -4px 0 0 var(--amber); }
+.grp-row.off .grp-name { opacity: .45; }
+.grp-row.none .grp-name b { font-weight: 500; font-style: italic; }
+.grp-vis { display: flex; align-items: center; justify-content: center; width: 36px; height: 40px; flex: none; cursor: pointer; }
+.grp-vis input { width: 20px; height: 20px; }
+.grp-name { flex: 1; min-width: 0; background: none; border: 0; padding: 6px 2px; display: flex; flex-direction: column; align-items: flex-start; text-align: start; cursor: pointer; font: inherit; color: inherit; }
+.grp-name b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grp-name small { color: var(--muted); font-size: 12px; }
+.grp-act { color: var(--muted); }
+.grp-act.on { background: var(--amber); color: #1b1300; }
+.grp-foot { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px calc(10px + var(--safe-b, 0px)); border-top: 1px solid var(--line); }
+.grp-foot .hint { padding: 0; margin: 0; }
+.grp-pick { display: flex; flex-direction: column; gap: 8px; }
+.grp-pick .btn { justify-content: flex-start; }

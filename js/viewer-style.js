@@ -506,6 +506,7 @@ export function installStyle(V) {
         if (this.stylePanel) { this.stylePanel.remove(); this.stylePanel = null; }
         return;
       }
+      { const gc = this.grpChip(sel, t); if (gc) row.push(gc); } // קבוצת הסימונים
       if (kind) {
         const cur = this.getStyle('color');
         COLORS.forEach((c) => row.push(this.swatch(c, cur === c, () => this.setStyle('color', c))));
