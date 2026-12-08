@@ -2,7 +2,7 @@
 // כל משתמש בענן מאשר פעם אחת (וגם אחרי כל שינוי מהותי בנוסח). האישור נרשם בטבלה consents.
 import { t as tr } from './i18n.js';
 import { PRIVACY } from './privacy-config.js';
-import { client, cloud, signOut } from './cloud.js';
+import { client, cloud, signOut, within, TIMEOUT } from './cloud.js';
 import * as UI from './ui.js';
 import { h } from './util.js';
 
@@ -55,11 +55,15 @@ export async function ensureConsent() {
   if (cloud.mode !== 'cloud' || !cloud.user) return true;
   const uid = cloud.user.id;
   if (localOk(uid)) return true;
+  if (cloud.offlineBoot || !navigator.onLine) return true; // נפתח בלי רשת: לא חוסמים; ייבדק בפתיחה הבאה עם רשת
   try {
-    const { data, error } = await client().from('consents').select('version').eq('user_id', uid).eq('version', PRIVACY.version);
+    const r = await within(client().from('consents').select('version').eq('user_id', uid).eq('version', PRIVACY.version), 4000);
+    if (r === TIMEOUT) return true; // אין רשת בפתיחה: לא חוסמים את העבודה בשטח; האישור ייבדק שוב בפתיחה הבאה עם רשת
+    const { data, error } = r;
     if (!error && data && data.length) { setLocal(uid); return true; }
     if (error && missingTable(error)) return true; // קובץ ה-SQL עוד לא הורץ: לא נועלים אף אחד בחוץ
-  } catch { /* אין חיבור: מבקשים אישור מחדש */ }
+    if (error && /fetch|network|timeout|offline|load failed/i.test(String(error.message || ''))) return true; // אין רשת: לא חוסמים
+  } catch { return true; /* אין חיבור: לא חוסמים את העבודה בשטח; ייבדק שוב בפתיחה עם רשת */ }
   document.getElementById('boot')?.remove(); // מסך הטעינה מכסה את החלון, אחרת ההודעה לא נראית והאפליקציה נראית תקועה
   for (;;) {
     const cb = h('input', { type: 'checkbox' });

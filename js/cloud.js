@@ -21,6 +21,12 @@ export const cloud = {
   recovery: false,      // נכנסו דרך קישור "שכחתי סיסמה"
   linkError: '',
 };
+// פתיחת האפליקציה אסור שתחכה לרשת: בלי קליטה (חניון / מרתף) ספריית ההתחברות מנסה לחדש את הכניסה שוב ושוב עד כחצי דקה,
+// ובקליטה חלשה בקשה יכולה "להיתקע" בלי סוף. לכן כל המתנה לשרת בזמן הפתיחה מוגבלת בזמן, ואחריה ממשיכים עם מה שנשמר במכשיר.
+export const TIMEOUT = Symbol('timeout');
+export const within = (p, ms) => { let t; return Promise.race([Promise.resolve(p).finally(() => clearTimeout(t)), new Promise((r) => { t = setTimeout(() => r(TIMEOUT), ms); })]); };
+const BOOT_MS = 2500;
+const netErr = (e) => !!e && (e.name === 'AuthRetryableFetchError' || e.status === 0 || /fetch|network|timeout|offline|load failed/i.test(String(e.message || e)));
 export const configured = () => !!(CLOUD.url && CLOUD.key);
 export const isAdmin = () => cloud.mode === 'cloud' && cloud.profile?.role === 'admin';
 export const isCloud = () => cloud.mode === 'cloud';
@@ -42,18 +48,24 @@ export async function initCloud() {
   const sb = client();
   await handleAuthLink(sb);
   const pref = ls.get('mode');
-  let session = null;
-  try { ({ data: { session } } = await sb.auth.getSession()); } catch (e) { console.warn('getSession', e); }
+  let session = null, noNet = !navigator.onLine;
+  try {
+    // כשהמכשיר יודע שאין רשת – לא מחכים בכלל (חידוש הכניסה ימשיך ברקע כשתחזור הרשת)
+    const r = await within(sb.auth.getSession(), navigator.onLine ? BOOT_MS : 0);
+    if (r === TIMEOUT) { noNet = true; diag.warn?.('boot-offline', 'חידוש הכניסה לא הסתיים בזמן – פותחים עם הנתונים שבמכשיר'); }
+    else { session = r?.data?.session || null; if (!session && netErr(r?.error)) noNet = true; }
+  } catch (e) { console.warn('getSession', e); noNet = true; }
   const cachedUid = ls.get('uid');
   if (session?.user) {
     cloud.user = { id: session.user.id, email: session.user.email };
     ls.set('uid', cloud.user.id);
-  } else if (cachedUid && pref === 'cloud' && !navigator.onLine) {
-    cloud.user = { id: cachedUid, email: ls.get('email') || '' }; // אופליין עם חיבור קודם
+  } else if (cachedUid && pref === 'cloud' && noNet) {
+    cloud.user = { id: cachedUid, email: ls.get('email') || '' }; // אין רשת / רשת חלשה, עם חיבור קודם: עובדים עם מה שבמכשיר
+    cloud.offlineBoot = true;
   }
   if (cloud.user) {
     cloud.mode = 'cloud';
-    await loadProfile();
+    await loadProfile({ quick: true });
   } else if (pref === 'local') {
     cloud.mode = 'local';
   } else {
@@ -85,17 +97,25 @@ export async function setNewPassword(pw) {
   if (error) throw new Error(/same|different/i.test(error.message) ? tr('הסיסמה החדשה זהה לקודמת') : error.message);
 }
 
-export async function loadProfile() {
-  const cached = ls.get('profile');
-  try {
-    const { data, error } = await client().from('profiles').select('*').eq('id', cloud.user.id).maybeSingle();
-    if (error) throw error;
-    if (data) { cloud.profile = data; ls.set('profile', JSON.stringify(data)); }
-  } catch (e) {
-    if (!cloud.profile && cached) { try { const p = JSON.parse(cached); if (p.id === cloud.user.id) cloud.profile = p; } catch { /* ignore */ } }
+async function fetchProfile() {
+  const { data, error } = await client().from('profiles').select('*').eq('id', cloud.user.id).maybeSingle();
+  if (error) throw error;
+  if (data) { cloud.profile = data; ls.set('profile', JSON.stringify(data)); }
+}
+// quick (בפתיחה): אם יש פרופיל והרשאות שמורים במכשיר – משתמשים בהם מיד ומרעננים מהשרת ברקע
+export async function loadProfile({ quick = false } = {}) {
+  let cached = null;
+  try { const p = JSON.parse(ls.get('profile') || 'null'); if (p && p.id === cloud.user.id) cached = p; } catch { /* ignore */ }
+  if (quick && cached) {
+    cloud.profile = cached;
+    if (!isAdmin()) { try { cloud.grants = JSON.parse(ls.get('grants') || '[]'); } catch { cloud.grants = []; } } else cloud.grants = [];
+    fetchProfile().then(() => loadGrants()).catch(() => { /* אין רשת: נשארים עם השמור */ });
+    return;
   }
+  try { await within(fetchProfile(), quick ? BOOT_MS : 10000); } catch { /* ignore */ }
+  if (!cloud.profile && cached) cloud.profile = cached;
   if (!cloud.profile) cloud.profile = { id: cloud.user.id, email: cloud.user.email, role: 'worker', display_name: cloud.user.email };
-  await loadGrants();
+  if ((await within(loadGrants(), quick ? BOOT_MS : 10000)) === TIMEOUT) { try { cloud.grants = JSON.parse(ls.get('grants') || '[]'); } catch { cloud.grants = []; } }
 }
 
 export async function loadGrants() {
