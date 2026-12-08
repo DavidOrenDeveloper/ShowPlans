@@ -781,3 +781,22 @@ body.sync-bar-on .fab { bottom: calc(16px + var(--safe-b)); }
 .grp-foot .hint { padding: 0; margin: 0; }
 .grp-pick { display: flex; flex-direction: column; gap: 8px; }
 .grp-pick .btn { justify-content: flex-start; }
+
+/* ---------- רשימת מדידות ---------- */
+.ml-sum { padding: 8px 12px 4px; display: flex; flex-direction: column; gap: 2px; }
+.ml-sum small { color: var(--muted); }
+.ml-opts { display: flex; gap: 6px; flex-wrap: wrap; padding: 4px 12px 8px; }
+.ml-list { flex: 1; overflow: auto; padding: 0 8px 8px; display: flex; flex-direction: column; gap: 4px; }
+.ml-list > .hint { padding: 8px 4px; }
+.ml-row { display: flex; align-items: center; gap: 8px; width: 100%; text-align: start; background: #fff; border: 1px solid var(--line); border-radius: var(--r); padding: 6px 8px; cursor: pointer; font: inherit; color: inherit; }
+.ml-row:hover { border-color: var(--amber-d); }
+.ml-row.cur { border-color: var(--amber-d); background: #fffaf0; }
+.ml-no { flex: none; min-width: 34px; text-align: center; font-weight: 700; font-size: 13px; background: #1f2933; color: #fff; border-radius: 6px; padding: 3px 4px; }
+.ml-t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ml-t b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ml-t small { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ml-v { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* ---------- בחירת טקסט מהתוכנית ---------- */
+.ts-prev { max-width: 380px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: #e3f2fd; border: 1px solid #90caf9; border-radius: 6px; padding: 3px 8px; font-size: 13px; color: #0d2a4a; }
+.v-stage[data-tool="textsel"] { cursor: text; }

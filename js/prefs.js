@@ -8,6 +8,7 @@ export const prefs = Object.assign({
   tcolor: '#e53935', top: 1, tsize: 22, tbg: '', tbgop: 1, tbold: false, titalic: false, tunder: false, tstrike: false,                    // טקסט (tsize = פיקסלים במסך בזמן ההוספה)
   hcolor: '#fdd835', hop: 0.35,                            // הדגשה
   ortho: false, unit: 'm',
+  mseg: true,                                              // מסלול: אורך כל קטע מוצג כברירת מחדל (אפשר לכבות)
 }, saved);
 prefs.show = Object.assign({ markups: true, measurements: true, links: true }, prefs.show || {});
 export const savePrefs = () => { try { localStorage.setItem('vprefs', JSON.stringify(prefs)); } catch { /* ignore */ } };

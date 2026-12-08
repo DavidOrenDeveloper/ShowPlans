@@ -96,7 +96,8 @@ export function installPrint(V) {
       if (m) g.setAttribute('transform', m);
       root.append(g);
       const cx = this.ctx();
-      for (const it of items) g.append(drawItem(fixed ? this.fixedMeasure(it) : it, { ...cx, cal: this.calFor(it, pageNum) }));
+      this.measNumbers?.();
+      for (const it of items) g.append(drawItem(this.withNo ? this.withNo(fixed ? this.fixedMeasure(it) : it) : (fixed ? this.fixedMeasure(it) : it), { ...cx, cal: this.calFor(it, pageNum) }));
       const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(root)], { type: 'image/svg+xml;charset=utf-8' }));
       try {
         const img = new Image();

@@ -1,6 +1,6 @@
 /* Service Worker – שומר את האפליקציה לעבודה Offline.
    כדי לפרסם עדכון: להעלות את הקבצים החדשים ולהגדיל את VERSION (או להריץ tools/make-sw.py <גרסה>). */
-const VERSION = '1.27.2';
+const VERSION = '1.28.0';
 const CACHE = 'plans-app-' + VERSION;
 const CORE = [
   "./",
@@ -61,8 +61,10 @@ const CORE = [
   "js/viewer-area.js",
   "js/viewer-compare.js",
   "js/viewer-groups.js",
+  "js/viewer-measlist.js",
   "js/viewer-print.js",
   "js/viewer-style.js",
+  "js/viewer-textsel.js",
   "js/viewer-zones.js",
   "js/viewer.js",
   "js/xlsx-export.js",

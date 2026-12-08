@@ -506,7 +506,14 @@ export function installStyle(V) {
         if (this.stylePanel) { this.stylePanel.remove(); this.stylePanel = null; }
         return;
       }
+      if (t === 'textsel') { // בחירת טקסט מהתוכנית (viewer-textsel.js)
+        row.push(...this.tsPropsRow());
+        p.classList.add('has'); p.append(...row);
+        if (this.stylePanel) { this.stylePanel.remove(); this.stylePanel = null; }
+        return;
+      }
       { const gc = this.grpChip(sel, t); if (gc) row.push(gc); } // קבוצת הסימונים
+      if (MEAS_TOOLS.has(t) || (sel && isMeas(sel.type))) row.push(h('button', { class: 'btn sm', title: tr('כל המדידות בתוכנית, ממוספרות, עם סיכום'), onclick: () => this.openPanel('meas') }, icon('list', 16), tr('רשימת מדידות')));
       if (kind) {
         const cur = this.getStyle('color');
         COLORS.forEach((c) => row.push(this.swatch(c, cur === c, () => this.setStyle('color', c))));

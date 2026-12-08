@@ -34,6 +34,8 @@ import { installCompare } from './viewer-compare.js';
 import { installZones } from './viewer-zones.js';
 import { installArea } from './viewer-area.js';
 import { installGroups } from './viewer-groups.js';
+import { installTextSel } from './viewer-textsel.js';
+import { installMeasList } from './viewer-measlist.js';
 import * as SH from './item-share-ui.js';
 import { SplitHost } from './split.js';
 
@@ -43,6 +45,7 @@ const MAXS = PT * 64; // תקרה מוחלטת (6400%); בפועל מוגבל ל
 const TOOLS = [
   { id: 'pan', icon: 'move', label: tr('הזזה') },
   { id: 'select', icon: 'cursor', label: tr('בחירה') },
+  { id: 'textsel', icon: 'textSel', label: tr('בחירת טקסט') },
   { sep: true },
   { id: 'pen', icon: 'pen', label: tr('עט') },
   { id: 'line', icon: 'line', label: tr('קו') },
@@ -82,7 +85,7 @@ const saveRot = (vid, n, r) => {
 let cur = null;
 let split = null; // תצוגה מפוצלת פעילה (SplitHost) – במקום cur
 let pickCtx = null;
-const ASSIST_TYPES = new Set(['seg', 'seg2', 'poly', 'drag', 'pen', 'aim']), EDGE_TYPES = new Set(['seg', 'drag', 'pen']);
+const ASSIST_TYPES = new Set(['seg', 'seg2', 'poly', 'drag', 'pen', 'aim']), EDGE_TYPES = new Set(['seg', 'drag', 'pen', 'move', 'handle', 'txtsel']);
 export function startPick(ctx) { pickCtx = ctx; }
 if (typeof window !== 'undefined') window.__viewer = () => cur;
 
@@ -145,7 +148,7 @@ class Viewer {
     this.svg = svg('svg', { class: 'v-overlay', preserveAspectRatio: 'none' });
     this.gSearch = svg('g'); this.gCmp = svg('g'); this.gItems = svg('g'); this.gDraft = svg('g'); this.gSel = svg('g');
     // כל מה שמצויר במערכת הקואורדינטות של העמוד (סימונים, חיפוש, בחירה) נמצא בתוך gRot, שמסתובב יחד עם התוכנית
-    this.gRot = svg('g'); this.gRot.append(this.gSearch, this.gCmp, this.gItems, this.gDraft, this.gSel);
+    this.gTxt = svg('g'); this.gRot = svg('g'); this.gRot.append(this.gSearch, this.gTxt, this.gCmp, this.gItems, this.gDraft, this.gSel);
     this.gRegion = svg('g');
     this.svg.append(this.gRot, this.gRegion);
     this.loading = h('div', { class: 'v-loading' }, tr('טוען תוכנית…'));
@@ -232,9 +235,13 @@ class Viewer {
     s.addEventListener('lostpointercapture', (e) => { if (this.ptrs.has(e.pointerId)) this.onUp(e, true); });
     s.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
     s.addEventListener('contextmenu', (e) => { e.preventDefault(); this.rightClickMenu(e); });
+    s.addEventListener('pointerleave', () => { this._hov = null; });
     s.addEventListener('dblclick', (e) => { if (POLY_TOOLS.has(this.tool)) { e.preventDefault(); this.finishArea(true); } else if (this.selected && this.selected.type === 'text') this.startInline(); });
-    this.keyFn = (e) => this.onKey(e);
-    this.keyUpFn = (e) => { if (e.code === 'Space') this.spaceDown = false; if (e.key === 'Shift') this.shiftDown = false; };
+    // Ctrl אמיתי מהמקלדת (צביטה במשטח מגע שולחת גלגלת עם ctrlKey בלי ללחוץ על Ctrl – אותה משאירים כזום)
+    this.keyFn = (e) => { if (e.key === 'Control' || e.key === 'Meta') this.ctrlHeld = true; this.onKey(e); };
+    this.keyUpFn = (e) => { if (e.code === 'Space') this.spaceDown = false; if (e.key === 'Shift') this.shiftDown = false; if (e.key === 'Control' || e.key === 'Meta') this.ctrlHeld = false; };
+    this._blurFn = () => { this.ctrlHeld = false; };
+    window.addEventListener('blur', this._blurFn);
     document.addEventListener('keydown', this.keyFn);
     document.addEventListener('keyup', this.keyUpFn);
     this.ro = new ResizeObserver(() => this.onResize());
@@ -436,6 +443,10 @@ class Viewer {
   }
   renderDetails() {
     if (!this.page) return;
+    // כיתובי המדידות נשארים בגודל קריא בכל זום: אחרי שהזום נעצר מציירים אותם מחדש לפי הזום החדש
+    // (בלי זה, מדידה שנוצרה בזום גבוה קיבלה כיתוב זעיר אחרי התרחקות, והוא הופיע רק אחרי הזזת קצה)
+    if (this._itemsSc && Math.abs(Math.log(this.scale / this._itemsSc)) > 0.05 && !this.inl
+      && (this.items.measurements.some((i) => i.page === this.pageNum) || this.items.markups.some((i) => i.page === this.pageNum && i.type === 'polyline' && i.showLen))) this.renderItems();
     const { scale, tx, ty, W, H, dpr } = this;
     this.layerA.renderDetail(scale, tx, ty, W, H, dpr);
     if (this.cmp && (this.cmp.mode === 'changes' || this.cmp.mode === 'sidechanges')) this.renderChanges();
@@ -574,7 +585,8 @@ class Viewer {
     if (token !== this.pageToken || this.dead) return;
     this.pageNum = n; this.page = page;
     if (this.cont) { this.layerN.clear(); this.layerP.clear(); }
-    this.selected = null; this.draft = null; this.gesture = null; this.eraseSet = null;
+    this.selected = null; this.draft = null; this.gesture = null; this.eraseSet = null; this._hov = null;
+    this.tsClear?.({ quiet: true });
     this.clearRegion();
     this.rot = rotOf(this.version.id, n); this.layerA.rot = this.rot;
     this.measure();
@@ -658,6 +670,11 @@ class Viewer {
   onWheel(e) {
     e.preventDefault();
     if (!this.page) return;
+    if ((e.ctrlKey || e.metaKey) && this.ctrlHeld && !e.shiftKey) { // Ctrl + גלגלת: גלילה למעלה ולמטה (גלגלת למטה = החלק התחתון של התוכנית)
+      const d = (Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX) * (e.deltaMode === 1 ? 16 : 1);
+      this.setView(this.scale, this.tx, this.ty - d);
+      return;
+    }
     if (e.shiftKey && !e.ctrlKey) { // Shift + גלגלת: הזזה ימינה ושמאלה (כמו ב-Foxit)
       const d = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * (e.deltaMode === 1 ? 16 : 1);
       this.setView(this.scale, this.tx - d, this.ty);
@@ -699,7 +716,7 @@ class Viewer {
       // במגע/עט: ההזזה היא של שתיהן, או של תוכנית אחת כשנבחר הכפתור "ישנה"/"חדשה" בסרגל ההשוואה.
       const mouse = e.pointerType === 'mouse';
       const align = !!(this.cmp && this.layerB.page && (mouse ? (e.button === 2 && !this.spaceDown) : (this.alignDrag && this.tool === 'pan')));
-      this.gesture = { type: align ? 'align' : 'pan', id: e.pointerId, x: pt.x, y: pt.y, sx: pt.x, sy: pt.y, t0, moved: false, mouse };
+      this.gesture = { type: align ? 'align' : 'pan', id: e.pointerId, x: pt.x, y: pt.y, sx: pt.x, sy: pt.y, t0, moved: false, mouse, btn: mouse ? e.button : 0 };
       if (align) { this.alBegin(); this.startAlignPreview(); }
       return;
     }
@@ -794,25 +811,31 @@ class Viewer {
     if (g.type === 'seg' && !g.moved) { g.p0 = this.toPage(pt); g.sx = pt.x; g.sy = pt.y; return; }
     this.onMove({ pointerId: g.id }, pt);
   }
+  // הזזה אוטומטית כשמתקרבים לקצה בזמן ציור / מדידה / הזזת סימון. המהירות עולה בהדרגה ככל שמתקרבים לקצה
+  // (וכשגוררים אל מחוץ לחלון – עוד קצת), אבל תמיד מוגבלת כדי שאפשר יהיה לשלוט בה
   edgeCheck(g, pt) {
     const W = this.stage.clientWidth, H = this.stage.clientHeight, M = 56;
     const ex = pt.x < M ? -(M - pt.x) / M : pt.x > W - M ? (pt.x - (W - M)) / M : 0;
     const ey = pt.y < M ? -(M - pt.y) / M : pt.y > H - M ? (pt.y - (H - M)) / M : 0;
     if (!ex && !ey) { g.edge = null; g.edgeT = 0; return; }
-    g.edge = { ex: clamp(ex, -1, 1), ey: clamp(ey, -1, 1) };
+    g.edge = { ex: clamp(ex, -2.5, 2.5), ey: clamp(ey, -2.5, 2.5) };
     if (!g.edgeT) g.edgeT = performance.now();
     if (!this.edgeRaf) this.edgeRaf = requestAnimationFrame(() => this.edgeStep());
   }
   edgeStep() {
     this.edgeRaf = 0;
     const g = this.gesture;
-    if (!g || !g.edge || this.assist || !EDGE_TYPES.has(g.type) || (g.type === 'seg' && !g.moved)) return;
-    const now = performance.now(), dt = Math.min(0.05, (now - (g.edgeLast || now)) / 1000);
-    g.edgeLast = now;
-    if (now - g.edgeT >= 300) { // רק אחרי שהאצבע נשארת בקצה, כדי לא לזוז בנגיעה רגילה; מהירות איטית שגדלה ככל שהאצבע קרובה יותר לקצה
-      const sp = (r) => Math.sign(r) * (30 + 150 * r * r) * dt;
-      this.setView(this.scale, this.tx - sp(g.edge.ex), this.ty - sp(g.edge.ey));
-      this.refreshPrimary();
+    let o = null;
+    if (g) { if (g.edge && !this.assist && EDGE_TYPES.has(g.type) && !(g.type === 'seg' && !g.moved) && !((g.type === 'move' || g.type === 'handle') && (!g.moved || g.ro))) o = g; }
+    else if (this._hov && this._hov.edge && this.draft && (this.draft.wait || POLY_TYPES.has(this.draft.type))) o = this._hov; // עכבר בלי לחיצה, באמצע מדידה/קו נקודות
+    if (!o) return;
+    const now = performance.now(), dt = Math.min(0.05, (now - (o.edgeLast || now)) / 1000);
+    o.edgeLast = now;
+    if (now - o.edgeT >= (this._ptrType === 'touch' ? 300 : 150)) { // רק אחרי שנשארים בקצה רגע, כדי לא לזוז בנגיעה רגילה
+      const sp = (r) => Math.sign(r) * Math.min(520, 30 + 150 * r * r) * dt;
+      this.setView(this.scale, this.tx - sp(o.edge.ex), this.ty - sp(o.edge.ey));
+      if (o === g) this.refreshPrimary();
+      else { this.draft.hover = this.orthoPt(this.toPage(o.pt)); this.renderDraft(); }
     }
     this.edgeRaf = requestAnimationFrame(() => this.edgeStep());
   }
@@ -824,7 +847,10 @@ class Viewer {
     if (this.pinch && this.ptrs.size >= 2) { this.doPinch(); return; }
     const g = this.gesture;
     if (!g) {
-      if (this.draft && (this.draft.wait || POLY_TYPES.has(this.draft.type))) { this.draft.hover = this.orthoPt(this.toPage(pt)); this.renderDraft(); }
+      if (this.draft && (this.draft.wait || POLY_TYPES.has(this.draft.type))) {
+        this.draft.hover = this.orthoPt(this.toPage(pt)); this.renderDraft();
+        if (!forced && e.pointerType !== 'touch') { this._hov = this._hov || {}; this._hov.pt = pt; this.edgeCheck(this._hov, pt); }
+      } else this._hov = null;
       return;
     }
     if (g.id !== e.pointerId) return;
@@ -874,6 +900,7 @@ class Viewer {
         const ddx = p.x - g.p0.x, ddy = p.y - g.p0.y;
         this.selected.pts = g.before.pts.map((q) => ({ ...q, x: q.x + ddx, y: q.y + ddy }));
         this.renderItems();
+        if (!forced) this.edgeCheck(g, pt);
         break;
       }
       case 'handle': {
@@ -886,8 +913,12 @@ class Viewer {
         else it.pts = g.before.pts.map((q, i) => (i === g.idx ? (q.m ? { ...p, m: true } : p) : q));
         g.moved = true;
         this.renderItems();
+        if (!forced) this.edgeCheck(g, pt);
         break;
       }
+      case 'txtsel':
+        if (g.moved || Math.hypot(pt.x - g.sx, pt.y - g.sy) > 4) { g.moved = true; g.p1 = p; this.tsBox(g.p0, p); if (!forced) this.edgeCheck(g, pt); }
+        break;
     }
   }
   onUp(e, cancelled = false) {
@@ -916,6 +947,7 @@ class Viewer {
     switch (g.type) {
       case 'pan':
         if (g.moved && g.mouse) this._rcMoved = performance.now();
+        if (g.btn === 2 || g.btn === 1) { if (!g.moved && g.btn === 2) this.onRightTap(pt); break; } // כפתור ימני/אמצעי: לא לחיצה רגילה
         if (!g.moved && performance.now() - g.t0 < 600) this.onTap(pt);
         else if (g.moved && !g.mouse) this.maybeSwipe(g, pt);
         break;
@@ -950,6 +982,7 @@ class Viewer {
         }
         break;
       case 'poly': if (!g.moved) this.addAreaPoint(p); break;
+      case 'txtsel': if (g.moved) this.tsSelectBox(g.p0, p); else this.tsSelectAt(p); break;
       case 'text': if (!g.moved) this.placeText(p); break;
       case 'move': case 'handle':
         if (g.moved && !g.ro) this.commitMod(g.before, this.selected).then(() => { if (g.type === 'handle') this.renderProps(); });
@@ -976,6 +1009,11 @@ class Viewer {
       const it = this.hit(p);
       if (it && it.layer !== 'links') { this.lastTap = { t: now, x: pt.x, y: pt.y }; this.tool = 'select'; this.updateToolUI(); this.select(it); return; }
     }
+    if (now - lt.t < 320 && Math.hypot(pt.x - lt.x, pt.y - lt.y) < 30 && this._ptrType === 'mouse') { // עכבר: כמו במפות – כל לחיצה כפולה מקרבת
+      this.zoomAt(this.viewX(pt.x), pt.y, 2);
+      this.lastTap = { t: 0, x: 0, y: 0 };
+      return;
+    }
     if (now - lt.t < 320 && Math.hypot(pt.x - lt.x, pt.y - lt.y) < 30) {
       const fitS = Math.min(this.vw / this.pw, this.H / this.ph) * 0.98;
       if (this.scale > fitS * 1.6) this.fit('page'); else this.zoomAt(this.viewX(pt.x), pt.y, 2.5);
@@ -983,6 +1021,13 @@ class Viewer {
       return;
     }
     this.lastTap = { t: now, x: pt.x, y: pt.y };
+  }
+  // לחיצה כפולה בכפתור ימני: התרחקות (זום החוצה) סביב הנקודה, כמו במפות
+  onRightTap(pt) {
+    if (this.draft && (this.draft.wait || POLY_TYPES.has(this.draft.type))) return; // באמצע מדידה הכפתור הימני פותח תפריט
+    const now = performance.now(), r = this._rTap;
+    if (r && now - r.t < 380 && Math.hypot(pt.x - r.x, pt.y - r.y) < 30) { this._rTap = null; this.zoomAt(this.viewX(pt.x), pt.y, 0.5); }
+    else this._rTap = { t: now, x: pt.x, y: pt.y };
   }
   onKey(e) {
     if (e.target.matches?.('input, textarea, select') || document.querySelector('.modal-back')) return;
@@ -993,6 +1038,8 @@ class Viewer {
     if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyZ' || k.toLowerCase() === 'z')) { e.preventDefault(); e.shiftKey ? this.redo() : this.undo(); return; } // לפי המקש הפיזי: עובד גם במקלדת בעברית
     if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyY' || k.toLowerCase() === 'y')) { e.preventDefault(); this.redo(); return; }
     if (this.tool === 'cmpzone' && this.zoneKey(e)) { e.preventDefault(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.code === 'KeyC' && this.txtSel?.text && !String(window.getSelection?.() || '')) { e.preventDefault(); this.tsCopy(); return; }
+    if (k === 'Escape' && this.txtSel) { this.tsClear(); return; }
     if (k === 'Escape') {
       if (this.region) this.clearRegion();
       else if (this.draft) this.cancelDraft();
@@ -1021,12 +1068,13 @@ class Viewer {
 
   // ---------- כלים ----------
   setTool(t) {
-    if (t !== 'pan' && t !== 'select' && t !== 'region' && !CS.canMarkPlan(this.planId)) { UI.toast(tr('בתוכנית הזו יש לך הרשאת צפייה בלבד. סימון דורש הרשאת סימון מהמנהל'), { type: 'error' }); return; }
+    if (t !== 'pan' && t !== 'select' && t !== 'region' && t !== 'textsel' && !CS.canMarkPlan(this.planId)) { UI.toast(tr('בתוכנית הזו יש לך הרשאת צפייה בלבד. סימון דורש הרשאת סימון מהמנהל'), { type: 'error' }); return; }
     if (this.cmp && this.cmpNoteMode && ['text', 'eraser', 'measure', 'area', 'path', 'arc', 'circle', 'calibrate', 'link'].includes(t)) { UI.toast(tr('בהשוואה אפשר לצייר חץ / מלבן / עיגול / הדגשה / עט / קו. כדי להשתמש בכלי הזה כבו את "צייר על ההשוואה בלבד"'), { ms: 5000 }); return; }
     if (t === 'link' && !CS.canEditPlanItems(this.planId)) { UI.toast(tr('קישורים בין תוכניות דורשים הרשאת עריכה מלאה'), { type: 'error' }); return; }
     if (MEAS_TOOLS.has(t) && !this.calibs.get(this.pageNum)) { this.needCalibration(t); return; }
     if (this.draft) { this.draft = null; this.renderDraft(); }
     if (this.tool === 'region' && t !== 'region') this.clearRegion();
+    if (this.tool === 'textsel' && t !== 'textsel') this.tsClear({ quiet: true });
     if (this.tool === 'cmpedit' && t !== 'cmpedit') { this.cmpEditMode = null; this.syncCmpEditUI?.(); }
     if (this.tool === 'cmpzone' && t !== 'cmpzone') this.endZoneDraw(true);
     this.tool = t;
@@ -1039,7 +1087,7 @@ class Viewer {
     const canMark = CS.canMarkPlan(this.planId), canEdit = CS.canEditPlanItems(this.planId);
     Object.entries(this.toolBtns).forEach(([id, b]) => {
       b.classList.toggle('on', id === this.tool);
-      const off = id !== 'pan' && id !== 'select' && id !== 'region' && (!canMark || (id === 'link' && !canEdit));
+      const off = id !== 'pan' && id !== 'select' && id !== 'region' && id !== 'textsel' && (!canMark || (id === 'link' && !canEdit));
       b.disabled = off; b.style.opacity = off ? '0.4' : '';
     });
     this.stage.dataset.tool = this.tool;
@@ -1048,7 +1096,7 @@ class Viewer {
     const p0 = this.toPage(pt);
     // פריט שנבחר (למשל אחרי שסיימנו לצייר אותו) נשאר נבחר בכל כלי: אפשר להזיז אותו, לשנות גודל בידיות, לערוך ולמחוק.
     // רק נגיעה מחוץ לו מאפסת את הבחירה ומתחילה סימון חדש מאותו הכלי.
-    if (this.selected && this.tool !== 'select' && !this.draft) {
+    if (this.selected && this.tool !== 'select' && this.tool !== 'textsel' && !this.draft) {
       const sel = this.selected, canEdit = this.canEditItem(sel);
       const hd = canEdit && this.hitHandle(p0);
       if (hd) { this.gesture = { id: e.pointerId, sx: pt.x, sy: pt.y, moved: false, t: performance.now(), type: 'handle', idx: hd.idx, before: clone(sel) }; return; }
@@ -1079,6 +1127,7 @@ class Viewer {
         return;
       }
       case 'region': this.regionDown(pt, e, base); return;
+      case 'textsel': this.gesture = { ...base, type: 'txtsel', p0: p }; return;
       case 'cmpedit': this.gesture = { ...base, type: 'cmpedit', p0: p }; return;
       case 'cmpzone': this.gesture = { ...base, type: 'cmpzone', p0: p }; return;
       case 'text': this.gesture = { ...base, type: 'text', x: pt.x, y: pt.y }; return;
@@ -1178,14 +1227,17 @@ class Viewer {
   }
   renderItems() {
     this.gItems.textContent = '';
+    this._itemsSc = this.scale;
+    this.measNumbers();
     const cx = this.ctx();
     for (const it of this.visibleItems()) {
-      const node = drawItem(this.fixedMeasure(it), { ...cx, cal: this.calFor(it, this.pageNum) });
+      const node = drawItem(this.withNo(this.fixedMeasure(it)), { ...cx, cal: this.calFor(it, this.pageNum) });
       if (this.eraseSet && this.eraseSet.has(it.id)) node.setAttribute('opacity', '0.22');
       this.gItems.append(node);
     }
     this.renderSel();
     this.grpSync?.();
+    this.mlSync?.();
   }
   renderDraft() {
     this.gDraft.textContent = '';
@@ -1764,6 +1816,8 @@ class Viewer {
       this.buildThumbs();
     } else if (mode === 'groups') {
       this.grpPanel(close);
+    } else if (mode === 'meas') {
+      this.mlPanel(close);
     } else {
       this.searchInput = h('input', { type: 'search', placeholder: tr('חיפוש טקסט בתוכנית…'), enterKeyHint: 'search', value: this.search?.q || '' });
       this.searchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(this._st); this.runSearch(this.searchInput.value, true).then(() => { if (window.innerWidth < 800 && this.search?.matches.length) this.closePanel(); }); } });
@@ -1804,7 +1858,7 @@ class Viewer {
   }
   closePanel() {
     this.panel.classList.add('hidden');
-    this.grpBox = null;
+    this.grpBox = null; this.mlBox = null;
     this.panelMode = null;
     this.updateSearchBar();
     this.el.classList.remove('panel-open');
@@ -1861,7 +1915,7 @@ class Viewer {
           this.safeCleanup(page);
           const words = row.words;
           const rects = (s, e) => words.filter((w) => w.e > s && w.s < e).map((w) => ({ x: w.x, y: w.y, w: w.w, h: w.h }));
-          const d = { text: row.text, rects, ocr: true };
+          const d = { text: row.text, rects, ocr: true, words };
           this.textCache.set(i, d);
           return d;
         }
@@ -1904,7 +1958,7 @@ class Viewer {
       return out;
     };
     this.safeCleanup(page);
-    const d = { text, rects };
+    const d = { text, rects, ranges };
     this.textCache.set(i, d);
     return d;
   }
@@ -2069,6 +2123,7 @@ class Viewer {
       { label: tr('פתח באמצעות / שתף'), icon: 'share', onClick: () => A.openWithDialog(this.plan, this.version?.id) },
       { label: tr('הורד PDF מקורי'), icon: 'download', onClick: () => A.downloadVersion(this.version?.id, this.plan.name) },
       { label: tr('סקאלה וכיול לעמוד'), icon: 'ruler', onClick: () => this.calibrateDialog() },
+      { label: tr('רשימת מדידות (ממוספרות, עם סיכום)'), icon: 'list', onClick: () => this.openPanel('meas') },
       { label: tr('ייצוא מדידות לאקסל'), icon: 'download', onClick: () => this.exportXlsx() },
       { label: tr('מסך מלא'), icon: 'maximize', onClick: () => this.toggleFullscreen() },
       ...(this.host ? [{ label: tr('אפשרויות תצוגה מפוצלת…'), icon: 'split', onClick: () => this.host.menu(this, this.topbar.lastElementChild) }] : [{ label: tr('תצוגה מפוצלת (2–3 תוכניות במקביל)'), icon: 'split', onClick: () => this.splitEnter() }]),
@@ -2129,6 +2184,7 @@ class Viewer {
     this.storeView();
     clearTimeout(this.dt);
     document.removeEventListener('keydown', this.keyFn);
+    window.removeEventListener('blur', this._blurFn);
     this._nameSub?.();
     document.removeEventListener('keyup', this.keyUpFn);
     this.ro?.disconnect();
@@ -2152,3 +2208,5 @@ installZones(Viewer);
 installArea(Viewer);
 installPrint(Viewer, rotOf);
 installGroups(Viewer);
+installTextSel(Viewer);
+installMeasList(Viewer);

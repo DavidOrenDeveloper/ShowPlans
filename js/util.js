@@ -73,6 +73,7 @@ const ICONS = {
   line: '<line x1="5" y1="19" x2="19" y2="5"/>',
   rect: '<rect x="3" y="6" width="18" height="12" rx="1"/>',
   circle: '<circle cx="12" cy="12" r="9"/>',
+  textSel: '<path d="M4 7V5h11v2"/><path d="M9.5 5v12"/><path d="M7.5 17h4"/><rect x="13" y="11" width="8" height="9" rx="1" stroke-dasharray="2 2"/>',
   type: '<polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/>',
   pen: '<path d="M3 17c3-6 5-9 7-9s0 8 3 8 5-6 8-6"/>',
   highlight: '<path d="M9 11l-6 6v3h9l3-3"/><path d="M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>',
