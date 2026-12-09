@@ -1340,7 +1340,7 @@ class Viewer {
     }
     if (isMeas(type)) {
       const ref = this.refScale();
-      it.color = prefs.mcolor || '#d81b60'; it.width = (prefs.mw || 2.5) / ref; it.fontSize = 15 / ref; it.tcolor = prefs.mtcolor || '#111111';
+      it.color = prefs.mcolor || '#d81b60'; it.width = (prefs.mw || 2.5) / ref; it.fontSize = 15 / ref; it.tcolor = prefs.mtcolor || '#111111'; if (prefs.mop != null && prefs.mop < 1) it.op = prefs.mop;
       if (prefs.mtsize) { it.tsz = prefs.mtsize; it.fontSize = prefs.mtsize / ref; }
       if (this.measTitle && prefs.mtkeep !== false) it.title = this.measTitle;
       if (type === 'path' && prefs.mseg) it.seg = 1;

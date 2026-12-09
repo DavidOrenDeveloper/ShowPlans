@@ -1507,4 +1507,5 @@ export const EN = {
  "שם ריק = בלי שם (ברשימה יופיעו הסוג והמספר).": "Empty = no name (the list shows the type and number).",
  "שם…": "Name…",
  "{0} (כולם)": "{0} (all)",
+ "כל המדידה": "Whole measurement",
 };

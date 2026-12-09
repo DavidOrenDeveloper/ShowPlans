@@ -154,8 +154,9 @@ export function installMeasList(V) {
         return h('div', { class: 'ml-row' + (this.selected?.id === it.id ? ' cur' : '') + (on ? ' sel' : ''), role: 'button', tabindex: 0, onclick: () => this.measGo(it), onkeydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) this.measGo(it); } },
           cb,
           h('span', { class: 'ml-no', style: { background: it.color || '#1f2933' } }, '#' + no.get(it.id)),
-          h('span', { class: 'ml-t' }, h('b', {}, name), meta ? h('small', {}, meta) : null),
-          h('span', { class: 'ml-v', dir: 'ltr' }, measureText(it, cal, prefs.unit)),
+          // השם המלא ברוחב כל השורה (לא נחתך), והערך בשורה שמתחתיו
+          h('span', { class: 'ml-t', title: name }, h('b', {}, name),
+            h('span', { class: 'ml-sub' }, h('small', {}, meta), h('span', { class: 'ml-v', dir: 'ltr' }, measureText(it, cal, prefs.unit)))),
           ed);
       });
       this.mlBox.replaceChildren(...(rows.length ? rows : [h('p', { class: 'hint' }, base.length ? tr('אין מדידות שמתאימות לסינון.') : this.mlOnlyPage ? tr('אין מדידות בעמוד הזה.') : tr('אין עדיין מדידות בתוכנית. מדידה חדשה תופיע כאן עם מספר.'))]));

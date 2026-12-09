@@ -228,7 +228,7 @@ export function drawItem(it, cx) {
   const col = isNoStroke(it) ? 'none' : it.color, w = it.width, p = it.pts;
   const a = p[0], b = p[1];
   const op = it.op == null ? 1 : it.op;
-  const mOp = isMeas(it.type) && op < 1; // מדידה: השקיפות חלה על כל המדידה (קו, נקודות, מילוי וכיתוב) – מוחלת בסוף
+  const mOp = (isMeas(it.type) || it.type === 'link') && op < 1; // מדידה: השקיפות חלה על כל המדידה (קו, נקודות, מילוי וכיתוב) – מוחלת בסוף
   const stroke = { stroke: col, 'stroke-width': col === 'none' ? 0 : w, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'stroke-opacity': mOp ? 1 : op };
   const fillAttrs = hasFill(it) ? { fill: it.fill, 'fill-opacity': it.fillOp == null ? 0.3 : it.fillOp } : {};
   switch (it.type) {
@@ -267,7 +267,9 @@ export function drawItem(it, cx) {
       if (it.showLen && p.length >= 2) {
         const mid = p[Math.floor((p.length - 1) / 2)], nxt = p[Math.floor((p.length - 1) / 2) + 1] || mid;
         const fs = it.fontSize || it.width * 4;
-        g.append(label(measureLabel(it, cx.cal, cx.unit), (mid.x + nxt.x) / 2, (mid.y + nxt.y) / 2 - fs * 0.5, fs, { fill: cx.cal ? (it.tcolor || '#111') : '#b71c1c' }));
+        const lb = label(measureLabel(it, cx.cal, cx.unit), (mid.x + nxt.x) / 2, (mid.y + nxt.y) / 2 - fs * 0.5, fs, { fill: cx.cal ? (it.tcolor || '#111') : '#b71c1c' });
+        if (op < 1) lb.setAttribute('opacity', op); // הכיתוב של קו נקודות עם אורך נעלם/מופיע יחד עם הקו
+        g.append(lb);
       }
       break;
     }

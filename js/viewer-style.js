@@ -20,6 +20,7 @@ const PREF_KEYS = {
 };
 const FILL_COLORS = [...COLORS.slice(0, 5), '#ffffff', '#111111'];
 const pct = (v) => Math.round(v * 100) + '%';
+const MKEY = { color: 'mcolor', width: 'mw', tcolor: 'mtcolor', tsize: 'mtsize', op: 'mop' }; // עיצוב מדידה -> מפתח בהעדפות
 
 export function installStyle(V) {
   Object.assign(V.prototype, {
@@ -104,7 +105,7 @@ export function installStyle(V) {
       if (!sel || !m || !this.canEditItem(sel)) return;
       for (const k of Object.keys(m)) { if ((k === 'fill' || k === 'fillOp') && kind === 'shape' && !canFill(sel)) continue; const v = this.getStyle(k); if (v !== undefined && !(k === 'color' && v === 'none')) prefs[m[k]] = v; }
       if (kind === 'text') prefs.tsize = Math.max(8, Math.round(sel.fontSize * this.scale));
-      if (isMeas(sel.type)) for (const k of ['color', 'width', 'tcolor', 'tsize']) prefs[{ color: 'mcolor', width: 'mw', tcolor: 'mtcolor', tsize: 'mtsize' }[k]] = this.measGet(k);
+      if (isMeas(sel.type)) for (const k of Object.keys(MKEY)) prefs[MKEY[k]] = this.measGet(k);
       savePrefs();
     },
     keepBtn() {
@@ -433,8 +434,8 @@ export function installStyle(V) {
     // ---------- עיצוב מדידה: קו וכיתוב בנפרד ----------
     measGet(k) {
       const sel = this.selected && (isMeas(this.selected.type)) ? this.selected : null, ref = this.refScale();
-      if (sel) return { color: sel.color, width: sel.width * ref, tcolor: sel.tcolor || '#111111', tsize: sel.tsz || Math.round(Math.max(12, Math.min(30, (sel.fontSize || 15 / ref) * this.scale))) }[k];
-      return { color: prefs.mcolor || '#d81b60', width: prefs.mw || 2.5, tcolor: prefs.mtcolor || '#111111', tsize: prefs.mtsize || 15 }[k];
+      if (sel) return { color: sel.color, width: sel.width * ref, tcolor: sel.tcolor || '#111111', tsize: sel.tsz || Math.round(Math.max(12, Math.min(30, (sel.fontSize || 15 / ref) * this.scale))), op: sel.op == null ? 1 : sel.op }[k];
+      return { color: prefs.mcolor || '#d81b60', width: prefs.mw || 2.5, tcolor: prefs.mtcolor || '#111111', tsize: prefs.mtsize || 15, op: prefs.mop == null ? 1 : prefs.mop }[k];
     },
     measSet(k, val, live = false) {
       const sel = this.selected && (isMeas(this.selected.type)) ? this.selected : null, ref = this.refScale();
@@ -445,12 +446,13 @@ export function installStyle(V) {
           else if (k === 'width') it.width = val / ref;
           else if (k === 'tcolor') it.tcolor = val;
           else if (k === 'tsize') { it.tsz = val; it.fontSize = val / ref; }
+          else if (k === 'op') { if (val >= 1) delete it.op; else it.op = val; }
         };
         if (live) this.liveEdit(mut); else this.modifySelected(mut);
-        if (prefs.keep) { prefs[{ color: 'mcolor', width: 'mw', tcolor: 'mtcolor', tsize: 'mtsize' }[k]] = val; savePrefs(); }
+        if (prefs.keep) { prefs[MKEY[k]] = val; savePrefs(); }
         return;
       }
-      prefs[{ color: 'mcolor', width: 'mw', tcolor: 'mtcolor', tsize: 'mtsize' }[k]] = val;
+      prefs[MKEY[k]] = val;
       savePrefs();
       if (!live) this.renderProps();
     },
@@ -483,11 +485,19 @@ export function installStyle(V) {
       const sec = (title, ...kids) => h('div', { class: 'st-sec' }, h('div', { class: 'st-t' }, title), ...kids);
       const lw = num('width', 0.05, 12, 0.05), ts = num('tsize', 0.3, 60, 0.1);
       lw.firstChild.textContent = tr('עובי קו'); ts.firstChild.textContent = tr('גודל כיתוב');
+      // שקיפות: חלה על כל המדידה (קו, נקודות, מילוי וכיתוב)
+      const opNow = this.measGet('op'), opOut = h('input', { type: 'number', class: 'num sz', min: 5, max: 100, step: 1, value: Math.round(opNow * 100), 'aria-label': tr('שקיפות') });
+      const opR = h('input', { type: 'range', min: 0.05, max: 1, step: 0.01, value: opNow, 'aria-label': tr('שקיפות') });
+      opR.addEventListener('input', () => { opOut.value = Math.round(+opR.value * 100); this.measSet('op', +opR.value, true); });
+      opR.addEventListener('change', () => { if (this.selected) this.commitEdit(); else this.measSet('op', +opR.value); });
+      opOut.addEventListener('change', () => { const x = Math.max(0.05, Math.min(1, parseFloat(opOut.value) / 100)); if (!(x >= 0.05)) return; opR.value = x; opOut.value = Math.round(x * 100); this.measSet('op', x); });
+      const opRow = h('label', { class: 'st-slider' }, h('span', {}, tr('שקיפות')), opR, opOut);
       this.measPanel = h('div', { class: 'v-style' },
         h('div', { class: 'st-head' }, h('b', {}, this.selected ? tr('עיצוב המדידה הנבחרת') : tr('עיצוב למדידה הבאה')),
           h('button', { class: 'icon-btn sm', 'aria-label': tr('סגור'), onclick: () => { this.measOpen = false; this.renderMeasPanel(); this.renderProps(); } }, icon('x', 18))),
         sec(tr('קו המדידה'), colorRow('color'), lw),
-        sec(tr('הכיתוב (המרחק)'), colorRow('tcolor'), ts));
+        sec(tr('הכיתוב (המרחק)'), colorRow('tcolor'), ts),
+        sec(tr('כל המדידה'), opRow));
       this.mid.append(this.measPanel);
       this.measPanel.scrollTop = keepTop;
     },
@@ -562,6 +572,8 @@ export function installStyle(V) {
         const dl = h('datalist', { id: 'meas-titles' }, known.map((x) => h('option', { value: x })));
         tIn.addEventListener('change', () => { const v = tIn.value.trim(); this._askTitle = null; if (selM) { this.modifySelected((it) => { if (v) it.title = v; else delete it.title; }); if (keepName && MEAS_TOOLS.has(t)) this.measTitle = v; } else this.measTitle = v; });
         tIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); tIn.blur(); } });
+        const fitW = () => { tIn.style.width = Math.max(150, Math.min(420, (tIn.value || tIn.placeholder).length * 8 + 28)) + 'px'; }; // השדה מתרחב לפי אורך השם
+        fitW(); tIn.addEventListener('input', fitW);
         const keepB = h('button', { class: 'btn sm' + (keepName ? ' primary' : ''), 'aria-pressed': keepName ? 'true' : 'false', title: tr('שם קבוע: השם נשאר לכל המדידות הבאות. כבוי: אחרי כל מדידה תתבקשו לתת שם (ריק = רק מספר)'),
           onclick: () => { prefs.mtkeep = !keepName; savePrefs(); UI.toast(prefs.mtkeep ? tr('השם יישאר לכל המדידות הבאות') : tr('אחרי כל מדידה תתבקשו לתת לה שם')); this.renderProps(); } }, icon('lock', 16), tr('שם קבוע'));
         if (ask) row.unshift(tIn, dl); else if (selM || keepName) row.push(tIn, dl); // מבקשים שם: השדה בראש השורה כדי שיהיה גלוי
@@ -609,6 +621,13 @@ export function installStyle(V) {
           row.push(h('button', { class: 'btn sm', onclick: () => this.followLink(sel) }, tr('פתח')));
           row.push(h('button', { class: 'btn sm', onclick: async () => { const r = await this.linkDialog(sel); if (!r) return; await this.modifySelected((it) => { it.target = r.target; }); if (r.pick) this.beginPick(this.selected); } }, icon('edit', 16), tr('יעד')));
           row.push(h('button', { class: 'btn sm', onclick: async () => { const v = await UI.promptBox({ title: tr('שם הקישור (אופציונלי)'), value: sel.text || '', okText: tr('שמור') }); if (v != null) this.modifySelected((it) => { it.text = v; }); } }, tr('שם')));
+          { // שקיפות לקישור (אין לו חלונית עיצוב)
+            const v0 = sel.op == null ? 1 : sel.op, out = h('b', { class: 'st-v' }, pct(v0));
+            const r = h('input', { type: 'range', min: 0.05, max: 1, step: 0.01, value: v0, 'aria-label': tr('שקיפות') });
+            r.addEventListener('input', () => { out.textContent = pct(+r.value); this.liveEdit((it) => { it.op = +r.value; }); });
+            r.addEventListener('change', () => this.commitEdit());
+            row.push(h('label', { class: 'pb-op', title: tr('שקיפות') }, icon('droplet', 16), r, out));
+          }
         }
         if (this.canShareHere() && (sel.layer === 'markups' || sel.layer === 'measurements')) row.push(h('button', { class: 'btn sm', onclick: () => SH_DIALOG(this, { preset: 'sel' }) }, icon('users', 16), tr('שיתוף')));
         row.push(h('button', { class: 'btn sm', title: tr('בחר את הסימן שמתחת לסימן הנבחר (באותו מקום)'), onclick: () => this.cycleBeneath() }, icon('layers', 16), tr('סימן מתחת')));
