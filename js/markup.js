@@ -228,7 +228,8 @@ export function drawItem(it, cx) {
   const col = isNoStroke(it) ? 'none' : it.color, w = it.width, p = it.pts;
   const a = p[0], b = p[1];
   const op = it.op == null ? 1 : it.op;
-  const stroke = { stroke: col, 'stroke-width': col === 'none' ? 0 : w, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'stroke-opacity': op };
+  const mOp = isMeas(it.type) && op < 1; // מדידה: השקיפות חלה על כל המדידה (קו, נקודות, מילוי וכיתוב) – מוחלת בסוף
+  const stroke = { stroke: col, 'stroke-width': col === 'none' ? 0 : w, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'stroke-opacity': mOp ? 1 : op };
   const fillAttrs = hasFill(it) ? { fill: it.fill, 'fill-opacity': it.fillOp == null ? 0.3 : it.fillOp } : {};
   switch (it.type) {
     case 'line':
@@ -361,6 +362,9 @@ export function drawItem(it, cx) {
       break;
     }
   }
+  // nolbl: מדידה בלי כיתוב על התוכנית (הערך מופיע רק ברשימת המדידות)
+  if (it.nolbl && (isMeas(it.type) || it.type === 'polyline')) g.querySelectorAll('text').forEach((t) => t.remove());
+  if (mOp) for (const el of g.querySelectorAll('*')) for (const k of ['fill-opacity', 'stroke-opacity']) { const v = el.getAttribute(k); el.setAttribute(k, String((v == null ? 1 : +v) * op)); }
   return g;
 }
 

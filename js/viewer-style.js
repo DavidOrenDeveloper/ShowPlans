@@ -555,11 +555,22 @@ export function installStyle(V) {
           h('option', { value: 'm' }, tr('מטר')), h('option', { value: 'cm' }, tr('ס״מ')), h('option', { value: 'mm' }, tr('מ״מ')));
         u.value = prefs.unit;
         row.push(u, h('button', { class: 'btn sm', onclick: () => this.calibrateDialog() }, cal ? (cal.source === 'ratio' ? tr('סקאלה 1:{0}', cal.ratio) : tr('כויל ידנית')) : tr('נדרש כיול')));
-        const tIn = h('input', { type: 'text', class: 'meas-title', placeholder: tr('כותרת (צינור, תעלה…)'), 'aria-label': tr('כותרת מדידה'), value: sel && (isMeas(sel.type)) ? sel.title || '' : this.measTitle || '', list: 'meas-titles' });
-        const known = [...new Set((this.items.measurements || []).map((x) => x.title).filter(Boolean))];
+        // שם (תווית) למדידה: "שם קבוע" = השם נשאר לכל המדידות הבאות עד שמשנים; כבוי = אחרי כל מדידה השדה מבקש שם חדש (ריק = בלי שם, רק מספר)
+        const selM = sel && isMeas(sel.type), keepName = prefs.mtkeep !== false, ask = selM && this._askTitle === sel.id;
+        const tIn = h('input', { type: 'text', class: 'meas-title' + (ask ? ' ask' : ''), placeholder: ask ? tr('שם (אפשר ריק)') : tr('שם (צנרת חשמל, תקשורת…)'), 'aria-label': tr('שם המדידה'), value: selM ? sel.title || '' : this.measTitle || '', list: 'meas-titles', enterKeyHint: 'done' });
+        const known = [...new Set([...(this.items.measurements || []), ...(this.items.markups || [])].map((x) => x.title).filter(Boolean))];
         const dl = h('datalist', { id: 'meas-titles' }, known.map((x) => h('option', { value: x })));
-        tIn.addEventListener('change', () => { const v = tIn.value.trim(); if (sel && (isMeas(sel.type))) this.modifySelected((it) => { if (v) it.title = v; else delete it.title; }); else this.measTitle = v; });
-        row.push(tIn, dl);
+        tIn.addEventListener('change', () => { const v = tIn.value.trim(); this._askTitle = null; if (selM) { this.modifySelected((it) => { if (v) it.title = v; else delete it.title; }); if (keepName && MEAS_TOOLS.has(t)) this.measTitle = v; } else this.measTitle = v; });
+        tIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); tIn.blur(); } });
+        const keepB = h('button', { class: 'btn sm' + (keepName ? ' primary' : ''), 'aria-pressed': keepName ? 'true' : 'false', title: tr('שם קבוע: השם נשאר לכל המדידות הבאות. כבוי: אחרי כל מדידה תתבקשו לתת שם (ריק = רק מספר)'),
+          onclick: () => { prefs.mtkeep = !keepName; savePrefs(); UI.toast(prefs.mtkeep ? tr('השם יישאר לכל המדידות הבאות') : tr('אחרי כל מדידה תתבקשו לתת לה שם')); this.renderProps(); } }, icon('lock', 16), tr('שם קבוע'));
+        if (ask) row.unshift(tIn, dl); else if (selM || keepName) row.push(tIn, dl); // מבקשים שם: השדה בראש השורה כדי שיהיה גלוי
+        row.push(keepB);
+        if (selM) {
+          const lb = h('input', { type: 'checkbox', checked: !sel.nolbl, onchange: () => this.modifySelected((it) => { if (lb.checked) delete it.nolbl; else it.nolbl = 1; }) });
+          row.push(h('label', { class: 'chip-check', title: tr('כבוי: הערך מופיע רק ברשימת המדידות') }, lb, tr('כיתוב על התוכנית')));
+        }
+        if (ask) requestAnimationFrame(() => { if (tIn.isConnected) { tIn.focus(); tIn.select(); } });
         if (t === 'measure') row.push(h('small', { class: 'hint-inline' }, this.draft?.wait ? tr('לחצו על הנקודה השנייה') : tr('לחצו נקודה ראשונה, או גררו')));
         if (t === 'calibrate') row.push(h('small', { class: 'hint-inline' }, tr('כיול: סמנו שתי נקודות')));
         if (t === 'area') row.push(h('small', { class: 'hint-inline' }, tr('הקישו נקודות; סיום: לחצו על הנקודה הראשונה')));

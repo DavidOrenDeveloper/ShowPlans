@@ -1342,7 +1342,7 @@ class Viewer {
       const ref = this.refScale();
       it.color = prefs.mcolor || '#d81b60'; it.width = (prefs.mw || 2.5) / ref; it.fontSize = 15 / ref; it.tcolor = prefs.mtcolor || '#111111';
       if (prefs.mtsize) { it.tsz = prefs.mtsize; it.fontSize = prefs.mtsize / ref; }
-      if (this.measTitle) it.title = this.measTitle;
+      if (this.measTitle && prefs.mtkeep !== false) it.title = this.measTitle;
       if (type === 'path' && prefs.mseg) it.seg = 1;
     }
     if (type === 'link') { it.color = '#1d4e89'; it.width = 2 / sc; it.fontSize = 14 / sc; }
@@ -1360,7 +1360,7 @@ class Viewer {
     const it = this.newItem(d);
     await this.addItem(it);
     // הפריט שנוצר נשאר נבחר: שינוי צבע/גודל חל עליו, ורק נגיעה במקום אחר מתחילה פריט חדש
-    if (this.items[it.layer].includes(it)) { this.autoSel = it.id; this.select(it, true); }
+    if (this.items[it.layer].includes(it)) { if (isMeas(it.type) && prefs.mtkeep === false) this._askTitle = it.id; this.autoSel = it.id; this.select(it, true); }
     this.renderDraft(); this.renderProps();
   }
   async addItem(it) {

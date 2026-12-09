@@ -132,7 +132,7 @@ async function drawItems(page, v, tile, M) {
   page.ops.push(`q ${M.map(f).join(' ')} cm`);
   const labels = [];
   for (const it of items) {
-    const node = drawItem(fixed ? v.fixedMeasure(it) : it, { ...cx, cal: v.calFor(it, pageNum) });
+    const it2 = fixed ? v.fixedMeasure(it) : it, node = drawItem(v.withNo ? v.withNo(it2) : it2, { ...cx, cal: v.calFor(it, pageNum) });
     const texts = [];
     for (const el of node.querySelectorAll('*')) {
       const t = el.tagName.toLowerCase();
