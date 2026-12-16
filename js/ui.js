@@ -181,7 +181,7 @@ export function menu(anchor, items) {
     box.append(h('button', {
       class: 'menu-item ' + (it.danger ? 'danger' : ''), role: 'menuitem', disabled: !!it.disabled,
       onclick: () => { close(); setTimeout(() => it.onClick && it.onClick(), 0); },
-    }, it.icon ? icon(it.icon, 18) : h('span', { class: 'ic' }), h('span', {}, it.label)));
+    }, it.iconEl ? it.iconEl : it.icon ? icon(it.icon, 18) : h('span', { class: 'ic' }), h('span', {}, it.label)));
   });
   back.append(box);
   back.addEventListener('mousedown', (e) => { if (e.target === back) close(); });

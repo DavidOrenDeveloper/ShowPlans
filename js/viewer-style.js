@@ -4,7 +4,8 @@ import { t as tr } from './i18n.js';
 import { h, icon, clone } from './util.js';
 import * as UI from './ui.js';
 import { prefs, savePrefs, COLORS, WIDTHS } from './prefs.js';
-import { kindOf, isMeas, MEAS_TOOLS, canFill, hasFill, isNoStroke, boundsOf, FM, setFm, setAllFm, allFm, remask, pfList, pfStore, lineCount, isRTL } from './markup.js';
+import { kindOf, isMeas, MEAS_TOOLS, canFill, hasFill, isNoStroke, boundsOf, FM, setFm, setAllFm, allFm, remask, pfList, pfStore, lineCount, isRTL,
+  svg, ENDS, canEnds, endMarkerEls, canRotate, rotateItem, itemAngle, normDeg, BOX_ROT } from './markup.js';
 import * as SH from './item-share-ui.js';
 import { itemAccess } from './cloud-sync.js';
 
@@ -21,6 +22,19 @@ const PREF_KEYS = {
 const FILL_COLORS = [...COLORS.slice(0, 5), '#ffffff', '#111111'];
 const pct = (v) => Math.round(v * 100) + '%';
 const MKEY = { color: 'mcolor', width: 'mw', tcolor: 'mtcolor', tsize: 'mtsize', op: 'mop' }; // עיצוב מדידה -> מפתח בהעדפות
+const wRound = (v) => (v < 1 ? Math.round(v * 100) / 100 : v < 10 ? Math.round(v * 10) / 10 : v < 30 ? Math.round(v * 2) / 2 : Math.round(v));
+const END_NAMES = { '': 'ללא', arrow: 'חץ פתוח', arrowc: 'חץ מלא', circle: 'עיגול', square: 'ריבוע', diamond: 'מעוין', bar: 'קו ניצב', slash: 'קו נטוי' };
+const isRtlDoc = () => (document.documentElement.getAttribute('dir') || 'rtl') === 'rtl';
+// תצוגה מקדימה קטנה של קצה קו. i: 0 = התחלה, 1 = סוף (בעברית ההתחלה מימין)
+function endPreview(kind, i) {
+  const W = 34, H = 16, el = svg('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: 'endpv', 'aria-hidden': 'true' });
+  const atRight = (i === 0) === isRtlDoc(), tip = { x: atRight ? W - 5 : 5, y: H / 2 }, other = { x: atRight ? 4 : W - 4, y: H / 2 };
+  const ux = atRight ? 1 : -1, s = 9, w = 1.7;
+  const short = kind === 'arrowc' ? s * 0.8 : 0;
+  el.append(svg('line', { x1: other.x, y1: other.y, x2: tip.x - ux * short, y2: tip.y, stroke: 'currentColor', 'stroke-width': w, 'stroke-linecap': 'round' }));
+  endMarkerEls(kind, { tip, ux, uy: 0 }, s, 'currentColor', w).forEach((e) => el.append(e));
+  return el;
+}
 
 export function installStyle(V) {
   Object.assign(V.prototype, {
@@ -38,7 +52,7 @@ export function installStyle(V) {
           case 'fill': return hasFill(sel) ? sel.fill : null;
           case 'fillOp': return sel.fillOp == null ? (type === 'highlight' ? 0.35 : 0.3) : sel.fillOp;
           case 'op': return sel.op == null ? 1 : sel.op;
-          case 'width': return Math.round(sel.width * this.scale * 10) / 10;
+          case 'width': return wRound(sel.width * this.refScale()); // עובי ביחס לתוכנית (לא לזום הנוכחי)
           case 'size': return sel.fontSize;
           case 'bg': return sel.bg || null;
           case 'bgOp': return sel.bgOp == null ? 1 : sel.bgOp;
@@ -70,7 +84,7 @@ export function installStyle(V) {
               break;
             case 'fillOp': it.fillOp = val; break;
             case 'op': it.op = val; break;
-            case 'width': it.width = val / this.scale; break;
+            case 'width': it.width = val / this.refScale(); break;
             case 'size': it.fontSize = val; break;
             case 'bg': if (val) it.bg = val; else delete it.bg; break;
             case 'bgOp': it.bgOp = val; break;
@@ -408,6 +422,61 @@ export function installStyle(V) {
       if (isPct) out.addEventListener('change', () => { const x = Math.max(min, Math.min(max, parseFloat(out.value) / 100)); if (!(x >= min)) return; r.value = x; out.value = Math.round(x * 100); this.setStyle(key, x); });
       return h('label', { class: 'st-slider' }, h('span', {}, label), r, out);
     },
+    // מחוון עובי בסקאלה לוגריתמית: מדק מאוד (0.1) ועד עבה מאוד (100), עם שדה להקלדת ערך מדויק
+    logSlider(label, { min, max, get, set }) {
+      const val = get(), K = 1000;
+      const toR = (v) => Math.round((Math.log(Math.max(min, Math.min(max, v)) / min) / Math.log(max / min)) * K);
+      const fromR = (r) => wRound(min * Math.pow(max / min, r / K));
+      const out = h('input', { type: 'number', class: 'num sz wnum', min, max, step: 'any', value: wRound(val), 'aria-label': label });
+      const r = h('input', { type: 'range', min: 0, max: K, step: 1, value: toR(val), 'aria-label': label });
+      r.addEventListener('input', () => { const v = fromR(+r.value); out.value = v; set(v, true); });
+      r.addEventListener('change', () => { if (this.selected) this.commitEdit(); else set(fromR(+r.value), false); });
+      out.addEventListener('change', () => { const x = parseFloat(out.value); if (!(x > 0)) return; const v = Math.max(min, Math.min(max, x)); out.value = v; r.value = toR(v); set(v, false); });
+      return h('label', { class: 'st-slider' }, h('span', {}, label), r, out);
+    },
+
+    // ---------- קצוות לקו (קו / קו נקודות / עט) ----------
+    endsCtx() {
+      const sel = this.selected;
+      if (sel) return canEnds(sel) && this.canEditItem(sel) ? sel.type : null;
+      return ['line', 'polyline', 'pen'].includes(this.tool) ? this.tool : null;
+    },
+    getEnd(i) {
+      const sel = this.selected;
+      if (sel) return sel[i ? 'le' : 'ls'] || '';
+      const e = (prefs.ends || {})[this.tool] || []; return e[i] || '';
+    },
+    setEnd(i, k) {
+      const sel = this.selected, key = i ? 'le' : 'ls';
+      const toPrefs = (t) => { prefs.ends = prefs.ends || {}; const e = (prefs.ends[t] || ['', '']).slice(); e[i] = k; prefs.ends[t] = e; savePrefs(); };
+      if (sel) { this.modifySelected((it) => { if (k) it[key] = k; else delete it[key]; }); if (prefs.keep) toPrefs(sel.type); return; }
+      toPrefs(this.tool);
+      this.renderProps();
+    },
+    endBtn(i) {
+      const cur = this.getEnd(i), lbl = i ? tr('קצה בסוף הקו') : tr('קצה בהתחלת הקו');
+      return h('button', { class: 'btn sm endb', title: lbl + ': ' + tr(END_NAMES[cur]), 'aria-label': lbl, onclick: (e) => {
+        UI.menu(e.currentTarget, ENDS.map((k) => ({ label: tr(END_NAMES[k]) + (k === cur ? ' ✓' : ''), iconEl: endPreview(k, i), onClick: () => this.setEnd(i, k) })));
+      } }, h('small', {}, i ? tr('סוף') : tr('התחלה')), endPreview(cur, i));
+    },
+    endOpts(i) {
+      const cur = this.getEnd(i);
+      return ENDS.map((k) => h('button', { class: 'btn sm endopt' + (k === cur ? ' primary' : ''), title: tr(END_NAMES[k]), 'aria-label': tr(END_NAMES[k]), onclick: () => this.setEnd(i, k) }, endPreview(k, i)));
+    },
+
+    // ---------- סיבוב: שדה זווית + כפתורי 15° ----------
+    rotCtl(sel) {
+      const box = BOX_ROT.has(sel.type), cur = itemAngle(sel, box ? 0 : this.rot);
+      const apply = (v) => { const d = normDeg(v - cur); if (!d) return; this.modifySelected((it) => { Object.assign(it, rotateItem(clone(it), d)); if (!it.rot) delete it.rot; }); };
+      const inp = h('input', { type: 'number', class: 'num sz', step: 1, min: -360, max: 360, value: Math.round(cur * 10) / 10, 'aria-label': tr('זווית'), title: tr('זווית במעלות (חיובי = עם כיוון השעון)') });
+      inp.addEventListener('change', () => { const v = parseFloat(inp.value); if (isFinite(v)) apply(v); });
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } });
+      return h('span', { class: 'rotctl', title: tr('סיבוב: גררו את העיגול שמעל הסימון, או הקלידו זווית') },
+        h('button', { class: 'icon-btn sm ccw', 'aria-label': tr('סובב 15° נגד כיוון השעון'), title: tr('סובב 15° נגד כיוון השעון'), onclick: () => apply(cur - 15) }, icon('rotate', 16)),
+        inp, h('small', {}, '°'),
+        h('button', { class: 'icon-btn sm', 'aria-label': tr('סובב 15° עם כיוון השעון'), title: tr('סובב 15° עם כיוון השעון'), onclick: () => apply(cur + 15) }, icon('rotate', 16)));
+    },
+
     togglePanel() { this.styleOpen = !this.styleOpen; this.renderProps(); },
 
     // כשחלונית עיצוב פתוחה: מזיזים את התוכנית כך שהפריט הנבחר יישאר גלוי מעל החלונית וראוים השינויים בזמן אמת
@@ -483,8 +552,8 @@ export function installStyle(V) {
         return h('label', { class: 'st-slider' }, h('span', {}, ''), r, out);
       };
       const sec = (title, ...kids) => h('div', { class: 'st-sec' }, h('div', { class: 'st-t' }, title), ...kids);
-      const lw = num('width', 0.05, 12, 0.05), ts = num('tsize', 0.3, 60, 0.1);
-      lw.firstChild.textContent = tr('עובי קו'); ts.firstChild.textContent = tr('גודל כיתוב');
+      const lw = this.logSlider(tr('עובי קו'), { min: 0.05, max: 60, get: () => this.measGet('width'), set: (v, live) => this.measSet('width', v, live) }), ts = num('tsize', 0.3, 60, 0.1);
+      ts.firstChild.textContent = tr('גודל כיתוב');
       // שקיפות: חלה על כל המדידה (קו, נקודות, מילוי וכיתוב)
       const opNow = this.measGet('op'), opOut = h('input', { type: 'number', class: 'num sz', min: 5, max: 100, step: 1, value: Math.round(opNow * 100), 'aria-label': tr('שקיפות') });
       const opR = h('input', { type: 'range', min: 0.05, max: 1, step: 0.01, value: opNow, 'aria-label': tr('שקיפות') });
@@ -547,6 +616,8 @@ export function installStyle(V) {
             h('button', { class: 'icon-btn sm', 'aria-label': tr('הגדל טקסט'), onclick: () => this.setStyle('size', Math.round(sel.fontSize * 1.1) + 1) }, icon('plus', 16)),
             ...this.fmtRow(), ...this.blockRow());
         }
+        if (this.endsCtx()) row.push(this.endBtn(0), this.endBtn(1));
+        if (sel && canRotate(sel)) row.push(this.rotCtl(sel));
         if (kind !== 'meas') row.push(h('button', { class: 'btn sm' + (this.styleOpen ? ' primary' : ''), onclick: () => this.togglePanel() }, icon('sliders', 16), tr('עיצוב')));
       }
       if (kind || MEAS_TOOLS.has(t) || (sel && (isMeas(sel.type)))) row.push(this.keepBtn());
@@ -555,7 +626,7 @@ export function installStyle(V) {
         row.push(h('label', { class: 'chip-check' }, cb, tr('זוויות ישרות')));
         row.push(h('small', { class: 'hint-inline' }, this.draft ? tr('הקישו נקודות לפניות. סיום: הקישו שוב על הנקודה האחרונה (או הראשונה לסגירה)') : tr('הקישו נקודות לאורך התוואי')));
       }
-      if (t === 'pen' && !sel) row.push(h('small', { class: 'hint-inline' }, tr('החזקה בסוף הקו מיישרת לקו ישר או לצורה')));
+      if (t === 'pen' && !sel) row.push(h('small', { class: 'hint-inline' }, tr('החזקה בסוף הקו מיישרת: קו ישר, מסלול עם פניות, או צורה')));
       if (t === 'text' && !sel) row.push(h('small', { class: 'hint-inline' }, tr('הקישו על התוכנית להוספת טקסט')));
       if (t === 'eraser') row.push(h('small', { class: 'hint-inline' }, tr('גררו על סימונים כדי למחוק אותם (אפשר לבטל)')));
       if (MEAS_TOOLS.has(t) || (sel && (isMeas(sel.type)))) row.push(this.measStyleBtn());
@@ -658,7 +729,8 @@ export function installStyle(V) {
         }
         body.push(sec(fillable ? tr('קו מסביב') : tr('צבע'), this.colorRow('color', { none: fillable }),
           this.slider(tr('שקיפות קו'), 'op', { min: 0.05, max: 1, step: 0.05, fmt: pct }),
-          this.slider(tr('עובי'), 'width', { min: 1, max: 30, step: 0.5, fmt: (v) => v + ' px' })));
+          this.logSlider(tr('עובי'), { min: 0.1, max: 100, get: () => this.getStyle('width'), set: (v, live) => this.setStyle('width', v, live) })),
+          ...(this.endsCtx() ? [sec(tr('קצוות הקו'), h('div', { class: 'st-row' }, h('span', { class: 'st-l' }, tr('התחלה')), ...this.endOpts(0)), h('div', { class: 'st-row' }, h('span', { class: 'st-l' }, tr('סוף')), ...this.endOpts(1)))] : []));
       } else if (kind === 'hl') {
         body.push(sec(tr('הדגשה'), this.colorRow('color'), this.slider(tr('שקיפות'), 'fillOp', { min: 0.05, max: 1, step: 0.05, fmt: pct })));
       } else if (kind === 'text') {

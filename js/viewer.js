@@ -15,6 +15,7 @@ import { h, icon, uid, clamp, clone, fmtDate, natural } from './util.js';
 import {
   svg, LAYER_OF, RECT_TYPES, dist, drawItem, hitItem, handlesOf, boundsOf, corners, textBox,
   paperName, mpuFromRatio, fmtLen, kindOf, isMeas, MEAS_TOOLS, measureValue,
+  canRotate, rotHandle, rotCenter, rotateItem, itemAngle, rotCorners, rotPt, rotPivot, itemRot, BOX_ROT, END_TYPES, normDeg,
 } from './markup.js';
 import { APP_VERSION } from './version.js';
 import { recognize, snapAngle } from './shape-recog.js';
@@ -23,6 +24,9 @@ const AIM_TOOLS = new Set(['measure', 'calibrate', 'area', 'polyline', 'path', '
 const TWO_PT_TOOLS = new Set(['measure', 'calibrate', 'circle']); // כלים שמסמנים שתי נקודות
 const POLY_TYPES = new Set(['area', 'polyline', 'path']); // סוגי טיוטה מרובי נקודות
 const POLY_TOOLS = new Set(['area', 'polyline', 'path', 'arc']); // כלים שדורשים דיוק: במגע – נקודה מעל האצבע + זכוכית מגדלת
+// לחיצה כפולה בכלי ציור בוחרת סימון קיים מהסוג של הכלי (לחיצה אחת מוסיפה סימון חדש, גם מעל סימון קיים)
+const REL_TYPES = { pen: ['pen'], line: ['line'], polyline: ['polyline'], arrow: ['arrow'], rect: ['rect'], ellipse: ['ellipse'], text: ['text'], highlight: ['highlight'], measure: ['measure'], area: ['area'], path: ['path'], arc: ['path'], circle: ['circle'], link: ['link'] };
+const LOUPE_TYPES = new Set(['drag', 'pen', 'move', 'handle', 'rotate', 'seg']); // במגע: זכוכית מגדלת מעל האצבע (האצבע מסתירה את מה שמזיזים)
 const snap45 = (a, p) => { const dx = p.x - a.x, dy = p.y - a.y, len = Math.hypot(dx, dy), r = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4); return { x: a.x + Math.cos(r) * len, y: a.y + Math.sin(r) * len }; };
 import { prefs, savePrefs, COLORS, WIDTHS } from './prefs.js';
 import { installStyle } from './viewer-style.js';
@@ -148,7 +152,7 @@ class Viewer {
     this.svg = svg('svg', { class: 'v-overlay', preserveAspectRatio: 'none' });
     this.gSearch = svg('g'); this.gCmp = svg('g'); this.gItems = svg('g'); this.gDraft = svg('g'); this.gSel = svg('g');
     // כל מה שמצויר במערכת הקואורדינטות של העמוד (סימונים, חיפוש, בחירה) נמצא בתוך gRot, שמסתובב יחד עם התוכנית
-    this.gTxt = svg('g'); this.gRot = svg('g'); this.gRot.append(this.gSearch, this.gTxt, this.gCmp, this.gItems, this.gDraft, this.gSel);
+    this.gTxt = svg('g'); this.gRot = svg('g', { id: 'vrot-' + uid() }); this.gRot.append(this.gSearch, this.gTxt, this.gCmp, this.gItems, this.gDraft, this.gSel);
     this.gRegion = svg('g');
     this.svg.append(this.gRot, this.gRegion);
     this.loading = h('div', { class: 'v-loading' }, tr('טוען תוכנית…'));
@@ -228,8 +232,9 @@ class Viewer {
     window.addEventListener('popstate', this._onPop);
 
     const s = this.stage;
-    s.addEventListener('pointerdown', (e) => this.onDown(e));
-    s.addEventListener('pointermove', (e) => this.onMove(e));
+    const ptrCtrl = (e) => { this._ptrCtrl = !!(e.ctrlKey || e.metaKey); };
+    s.addEventListener('pointerdown', (e) => { ptrCtrl(e); this.onDown(e); });
+    s.addEventListener('pointermove', (e) => { ptrCtrl(e); this.onMove(e); });
     s.addEventListener('pointerup', (e) => this.onUp(e));
     s.addEventListener('pointercancel', (e) => this.onUp(e, true));
     s.addEventListener('lostpointercapture', (e) => { if (this.ptrs.has(e.pointerId)) this.onUp(e, true); });
@@ -240,8 +245,11 @@ class Viewer {
     // Ctrl אמיתי מהמקלדת (צביטה במשטח מגע שולחת גלגלת עם ctrlKey בלי ללחוץ על Ctrl – אותה משאירים כזום)
     this.keyFn = (e) => { if (e.key === 'Control' || e.key === 'Meta') this.ctrlHeld = true; this.onKey(e); };
     this.keyUpFn = (e) => { if (e.code === 'Space') this.spaceDown = false; if (e.key === 'Shift') this.shiftDown = false; if (e.key === 'Control' || e.key === 'Meta') this.ctrlHeld = false; };
-    this._blurFn = () => { this.ctrlHeld = false; };
+    this._blurFn = () => { this.ctrlHeld = false; this._ptrCtrl = false; };
     window.addEventListener('blur', this._blurFn);
+    // Ctrl נקלט גם בשלב הלכידה של החלון – כדי ששום רכיב אחר (שדה, תפריט, עורך טקסט) לא "יבלע" אותו
+    this._ctrlCap = (e) => { if (e.key === 'Control' || e.key === 'Meta') this.ctrlHeld = e.type === 'keydown'; };
+    window.addEventListener('keydown', this._ctrlCap, true); window.addEventListener('keyup', this._ctrlCap, true);
     document.addEventListener('keydown', this.keyFn);
     document.addEventListener('keyup', this.keyUpFn);
     this.ro = new ResizeObserver(() => this.onResize());
@@ -670,7 +678,11 @@ class Viewer {
   onWheel(e) {
     e.preventDefault();
     if (!this.page) return;
-    if ((e.ctrlKey || e.metaKey) && this.ctrlHeld && !e.shiftKey) { // Ctrl + גלגלת: גלילה למעלה ולמטה (גלגלת למטה = החלק התחתון של התוכנית)
+    // Ctrl אמיתי (ולא צביטה במשטח מגע, שגם היא נשלחת כגלגלת עם ctrlKey): לפי המקלדת, לפי אירוע העכבר האחרון, או לפי צורת האירוע –
+    // גלגלת עכבר שולחת צעדים שלמים וגדולים, צביטה שולחת ערכים קטנים ושבורים. בלי זה, אחרי שהמקש "לא נקלט" Ctrl + גלגלת עשה זום ענק
+    const wheelish = e.deltaMode !== 0 || (!e.deltaX && Number.isInteger(e.deltaY) && Math.abs(e.deltaY) >= 40);
+    const realCtrl = (e.ctrlKey || e.metaKey) && (this.ctrlHeld || this._ptrCtrl || wheelish);
+    if (realCtrl && !e.shiftKey) { // Ctrl + גלגלת: גלילה למעלה ולמטה (גלגלת למטה = החלק התחתון של התוכנית)
       const d = (Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX) * (e.deltaMode === 1 ? 16 : 1);
       this.setView(this.scale, this.tx, this.ty - d);
       return;
@@ -724,7 +736,8 @@ class Viewer {
   }
   abortGesture() {
     const g = this.gesture;
-    if (g && (g.type === 'move' || g.type === 'handle') && this.selected) { Object.assign(this.selected, clone(g.before)); this.renderItems(); }
+    if (g && (g.type === 'move' || g.type === 'handle' || g.type === 'rotate') && this.selected) { const b = clone(g.before); if (!('rot' in b)) delete this.selected.rot; Object.assign(this.selected, b); this.renderItems(); }
+    this.hideLoupe();
     this.assist = null;
     if (g && g.hold) clearTimeout(g.hold);
     if (g && g.type === 'erase') { this.eraseSet = null; this.renderItems(); }
@@ -871,6 +884,7 @@ class Viewer {
       case 'pen': {
         if (g.snapped) { // אחרי זיהוי: קו ישר ממשיך לעקוב אחרי האצבע (עם הצמדה ל-0/45/90°)
           if (g.snap.type === 'line') { this.draft.pts[1] = snapAngle(this.draft.pts[0], p); this.renderDraft(); }
+          else if (g.snap.type === 'polyline' && !g.snap.closed) { const q = this.draft.pts; q[q.length - 1] = snapAngle(q[q.length - 2], p); this.renderDraft(); } // מסלול מיושר: הנקודה האחרונה ממשיכה לעקוב אחרי האצבע
           break;
         }
         const last = this.draft.pts[this.draft.pts.length - 1];
@@ -909,6 +923,10 @@ class Viewer {
           const a0 = g.before.pts[0], bb = textBox(g.before);
           const d0 = Math.hypot(bb.x1 - a0.x, bb.y1 - a0.y) || 1, d1 = Math.hypot(p.x - a0.x, p.y - a0.y);
           it.fontSize = Math.max(2, g.before.fontSize * (d1 / d0));
+        } else if (RECT_TYPES.has(it.type) && itemRot(g.before)) { // מלבן מסובב: הפינה הנגדית נשארת במקומה, והצלעות נשארות בזווית של הצורה
+          const R = itemRot(g.before), c0 = rotPivot(g.before), O = rotPt(corners(g.before.pts)[(g.idx + 2) % 4], c0, R);
+          const C = { x: (O.x + p.x) / 2, y: (O.y + p.y) / 2 }, v = rotPt({ x: p.x - O.x, y: p.y - O.y }, { x: 0, y: 0 }, -R);
+          it.pts = [{ x: C.x - v.x / 2, y: C.y - v.y / 2 }, { x: C.x + v.x / 2, y: C.y + v.y / 2 }];
         } else if (RECT_TYPES.has(it.type)) { const c = corners(g.before.pts); it.pts = [c[(g.idx + 2) % 4], p]; } else if (it.type === 'circle' && g.idx === 0) { const q0 = g.before.pts[0], q1 = g.before.pts[1]; it.pts = [p, { x: p.x + q1.x - q0.x, y: p.y + q1.y - q0.y }]; } // מעגל: הידית במרכז מזיזה את כולו
         else it.pts = g.before.pts.map((q, i) => (i === g.idx ? (q.m ? { ...p, m: true } : p) : q));
         g.moved = true;
@@ -916,10 +934,24 @@ class Viewer {
         if (!forced) this.edgeCheck(g, pt);
         break;
       }
+      case 'rotate': { // ידית הסיבוב: הזווית לפי מיקום הסמן סביב המרכז. Shift = קפיצות של 15°, ובלי Shift נצמד ל-0/45/90… כשקרובים
+        const it = this.selected;
+        const d = ((Math.atan2(p.y - g.c.y, p.x - g.c.x) - g.a0) * 180) / Math.PI;
+        let tot = g.ang0 + d;
+        if (this.shiftDown) tot = Math.round(tot / 15) * 15;
+        else { const s45 = Math.round(tot / 45) * 45; if (Math.abs(tot - s45) < 3) tot = s45; }
+        Object.assign(it, rotateItem(g.before, tot - g.ang0));
+        if (!it.rot) delete it.rot;
+        g.moved = true; g.ang = normDeg(tot);
+        this.renderItems();
+        break;
+      }
       case 'txtsel':
         if (g.moved || Math.hypot(pt.x - g.sx, pt.y - g.sy) > 4) { g.moved = true; g.p1 = p; this.tsBox(g.p0, p); if (!forced) this.edgeCheck(g, pt); }
         break;
     }
+    // במגע: זכוכית מגדלת מעל האצבע בזמן ציור, הזזה, שינוי גודל וסיבוב – כדי לראות מה נמצא מתחת לאצבע
+    if (this._ptrType === 'touch' && this.gesture === g && LOUPE_TYPES.has(g.type) && (g.moved || g.type === 'drag' || g.type === 'pen') && !g.ro) this.showLoupe(pt, pt);
   }
   onUp(e, cancelled = false) {
     const pt = this.local(e);
@@ -942,6 +974,8 @@ class Viewer {
     if (typeof e.shiftKey === 'boolean') this.shiftDown = e.shiftKey;
     if (!g || g.id !== e.pointerId) return;
     this.gesture = null;
+    if (LOUPE_TYPES.has(g.type)) this.hideLoupe();
+    if (this._tap1 && Math.hypot(pt.x - this._tap1.x, pt.y - this._tap1.y) > 14) this._tap1 = null; // גרירה, לא הקשה – לא חלק מלחיצה כפולה
     if (cancelled) { this.gesture = g; this.abortGesture(); return; }
     let p = this.toPage(pt);
     switch (g.type) {
@@ -983,9 +1017,16 @@ class Viewer {
         break;
       case 'poly': if (!g.moved) this.addAreaPoint(p); break;
       case 'txtsel': if (g.moved) this.tsSelectBox(g.p0, p); else this.tsSelectAt(p); break;
-      case 'text': if (!g.moved) this.placeText(p); break;
-      case 'move': case 'handle':
-        if (g.moved && !g.ro) this.commitMod(g.before, this.selected).then(() => { if (g.type === 'handle') this.renderProps(); });
+      case 'text':
+        if (g.moved) break;
+        // על טקסט קיים: מחכים רגע – אם תגיע לחיצה שנייה זו בחירה של הטקסט הקיים ולא טקסט חדש
+        clearTimeout(this._txtT);
+        if (this.hitAll(p).some((x) => x.type === 'text')) this._txtT = setTimeout(() => { this._txtT = null; if (this.tool === 'text' && !this.dead) this.placeText(p); }, 340);
+        else this.placeText(p);
+        break;
+      case 'move': case 'handle': case 'rotate':
+        if (g.moved && !g.ro) this.commitMod(g.before, this.selected).then(() => { if (g.type !== 'move') this.renderProps(); else this.renderSel(); });
+        else if (g.type === 'rotate') this.renderSel();
         else if (!g.moved && g.type === 'move' && g.cyc) this.cycleBeneath(g.stack);
         else if (!g.moved && g.type === 'move' && g.wasSel && !g.ro && this.selected && this.selected.type === 'text') this.startInline(); // נגיעה בטקסט שכבר נבחר: עריכה ישירות על התוכנית
         break;
@@ -1094,13 +1135,23 @@ class Viewer {
   }
   toolDown(pt, e) {
     const p0 = this.toPage(pt);
-    // פריט שנבחר (למשל אחרי שסיימנו לצייר אותו) נשאר נבחר בכל כלי: אפשר להזיז אותו, לשנות גודל בידיות, לערוך ולמחוק.
-    // רק נגיעה מחוץ לו מאפסת את הבחירה ומתחילה סימון חדש מאותו הכלי.
+    // לחיצה כפולה בכלי ציור: בוחרת סימון קיים מהסוג של הכלי (חץ -> חיצים, קו -> קווים, מרחק -> מדידות מרחק…). לחיצה אחת = סימון חדש
+    const rel = REL_TYPES[this.tool], now = performance.now();
+    if (rel) {
+      const t1 = this._tap1;
+      if (t1 && t1.tool === this.tool && now - t1.t < 400 && Math.hypot(pt.x - t1.x, pt.y - t1.y) < 30 && (t1.draftNew || !this.draft)) {
+        const hit = this.hitAll(p0).find((x) => rel.includes(x.type) && x.id !== t1.created);
+        if (hit) { this.dblSelect(hit, t1, pt, p0, e); return; }
+      }
+      this._tap1 = { t: now, x: pt.x, y: pt.y, tool: this.tool, draftNew: !this.draft, created: null };
+    }
+    // פריט שנבחר נשאר נבחר בכל כלי: ידיות (קצוות, פינות, סיבוב) עובדות מיד, גם על סימון שזה עתה צוייר.
+    // הזזה של כל הסימון – כשנבחר במפורש (לחיצה כפולה / כלי בחירה). על סימון שרק צוייר, לחיצה מתחילה סימון חדש (אפשר לצייר מעליו).
     if (this.selected && this.tool !== 'select' && this.tool !== 'textsel' && !this.draft) {
       const sel = this.selected, canEdit = this.canEditItem(sel);
       const hd = canEdit && this.hitHandle(p0);
-      if (hd) { this.gesture = { id: e.pointerId, sx: pt.x, sy: pt.y, moved: false, t: performance.now(), type: 'handle', idx: hd.idx, before: clone(sel) }; return; }
-      if (canEdit && hitItem(sel, p0, 18 / this.scale)) { this.gesture = { id: e.pointerId, sx: pt.x, sy: pt.y, moved: false, t: performance.now(), type: 'move', p0, before: clone(sel), wasSel: true }; return; }
+      if (hd) { this.gesture = this.handleGesture(hd, { id: e.pointerId, sx: pt.x, sy: pt.y, moved: false, t: performance.now() }, p0); return; }
+      if (canEdit && this.autoSel !== sel.id && hitItem(sel, p0, 18 / this.scale)) { this.gesture = { id: e.pointerId, sx: pt.x, sy: pt.y, moved: false, t: performance.now(), type: 'move', p0, before: clone(sel), wasSel: true }; return; }
       const fs = this.autoSel && sel.id === this.autoSel;
       this.select(null);
       if (fs) this.dropFreshText(sel);
@@ -1116,7 +1167,7 @@ class Viewer {
     switch (this.tool) {
       case 'select': {
         const hd = this.selected && this.canEditItem(this.selected) && this.hitHandle(p);
-        if (hd) { this.gesture = { ...base, type: 'handle', idx: hd.idx, before: clone(this.selected) }; return; }
+        if (hd) { this.gesture = this.handleGesture(hd, base, p); return; }
         const stack = this.hitAll(p);
         this._selPt = p;
         const cur = this.selected && stack.find((x) => x.id === this.selected.id);
@@ -1143,6 +1194,39 @@ class Viewer {
         return;
       default: this.draft = { type: this.tool, pts: [p, p] }; this.gesture = { ...base, type: 'drag' };
     }
+  }
+
+  // ידית: קצה/פינה (שינוי צורה) או ידית הסיבוב
+  handleGesture(hd, base, p0) {
+    const sel = this.selected;
+    if (hd.rot) {
+      const c = rotCenter(sel);
+      return { ...base, type: 'rotate', c, a0: Math.atan2(p0.y - c.y, p0.x - c.x), ang0: itemAngle(sel, BOX_ROT.has(sel.type) ? 0 : this.rot), before: clone(sel) };
+    }
+    return { ...base, type: 'handle', idx: hd.idx, before: clone(sel) };
+  }
+  // לחיצה כפולה בכלי ציור על סימון מהסוג של הכלי: מבטלים את מה שהלחיצה הראשונה התחילה ובוחרים את הסימון הקיים (אפשר מיד לגרור אותו)
+  dblSelect(hit, t1, pt, p0, e) {
+    this._tap1 = null;
+    clearTimeout(this._txtT); this._txtT = null;
+    if (t1.draftNew && this.draft) { this.draft = null; this.renderDraft(); }
+    if (t1.created) this.dropCreated(t1.created);
+    this.autoSel = null;
+    this.select(hit);
+    this._dblSel = performance.now();
+    this.gesture = { id: e.pointerId, sx: pt.x, sy: pt.y, moved: false, t: performance.now(), type: 'move', p0, before: clone(hit), wasSel: true, ro: !this.canEditItem(hit) };
+  }
+  // מוחק בשקט סימון שנוצר בטעות בלחיצה הראשונה של לחיצה כפולה (בלי להשאיר צעד ב"בטל")
+  async dropCreated(id) {
+    const it = [...this.items.markups, ...this.items.measurements, ...this.items.links].find((x) => x.id === id);
+    if (!it) return;
+    if (this.inl && this.inl.id === id) this.endInline(false);
+    if (this.freshText && this.freshText.id === id) this.freshText = null;
+    if (this.selected && this.selected.id === id) this.selected = null;
+    await this.setItemState(it, null);
+    const h2 = this.history[this.history.length - 1];
+    if (h2 && h2.after && h2.after.id === id && !h2.before) this.history.pop();
+    this.updateUndo();
   }
 
   // ---------- פריטים ----------
@@ -1296,13 +1380,32 @@ class Viewer {
     this.gDraft.append(svg('circle', { cx: q.x, cy: q.y, r: 6 / sc, fill: 'none', stroke: '#d81b60', 'stroke-width': 2 / sc }));
     this.gDraft.append(svg('circle', { cx: q.x, cy: q.y, r: 1.6 / sc, fill: '#d81b60' }));
   }
+  // זכוכית מגדלת עגולה מעל האצבע: התוכנית + כל הסימונים (כולל מה שמזיזים/מציירים עכשיו), מוגדלים סביב הנקודה a.
+  // finger = מיקום האצבע (הזכוכית מעליה, ואם אין מקום למעלה – לצד האצבע)
   showLoupe(a, finger) {
-    const SZ = 132, Z = 2.6;
-    if (!this.loupe) { this.loupe = h('canvas', { class: 'v-loupe', width: SZ * 2, height: SZ * 2 }); this.stage.append(this.loupe); }
-    const lp = this.loupe; lp.style.display = 'block';
-    const W = this.stage.clientWidth;
-    lp.style.left = (finger.x < W / 2 ? W - SZ - 8 : 8) + 'px'; lp.style.top = '8px';
-    const x = lp.getContext('2d'); x.setTransform(2, 0, 0, 2, 0, 0);
+    const SZ = 128, Z = 2.4;
+    if (!this.loupe) {
+      const cv = h('canvas', { width: SZ * 2, height: SZ * 2 });
+      const ov = svg('svg', { class: 'lp-ov', preserveAspectRatio: 'none', width: SZ, height: SZ });
+      const use = svg('use'); ov.append(use);
+      const cross = svg('svg', { class: 'lp-ov', viewBox: `0 0 ${SZ} ${SZ}`, width: SZ, height: SZ });
+      const c = SZ / 2, st = { stroke: '#d81b60', 'stroke-width': 1.4, 'stroke-linecap': 'round' };
+      for (const [x1, y1, x2, y2] of [[c, 8, c, c - 7], [c, c + 7, c, SZ - 8], [8, c, c - 7, c], [c + 7, c, SZ - 8, c]]) cross.append(svg('line', { x1, y1, x2, y2, ...st, stroke: '#fff', 'stroke-width': 3.6 }), svg('line', { x1, y1, x2, y2, ...st }));
+      cross.append(svg('circle', { cx: c, cy: c, r: 1.8, fill: '#d81b60' }));
+      this.loupe = h('div', { class: 'v-loupe' }, cv); this.loupe.append(ov, cross);
+      this._lp = { cv, ov, use, cross };
+      this.stage.append(this.loupe);
+    }
+    const { cv, ov, use, cross } = this._lp, lp = this.loupe;
+    cross.style.display = this.aim ? 'none' : ''; // במדידה יש כבר כוונת משלה (מוגדלת בתוך הזכוכית)
+    use.setAttribute('href', '#' + this.gRot.id);
+    lp.style.display = 'block';
+    const W = this.stage.clientWidth, Hh = this.stage.clientHeight, GAPY = 34;
+    let left = finger.x - SZ / 2, top = Math.min(a.y, finger.y) - SZ - GAPY;
+    if (top < 4) { top = clamp(finger.y - SZ / 2, 4, Hh - SZ - 4); left = finger.x < W / 2 ? finger.x + 56 : finger.x - SZ - 56; } // אין מקום למעלה: לצד האצבע
+    lp.style.left = clamp(left, 4, W - SZ - 4) + 'px'; lp.style.top = top + 'px';
+    // שכבת התוכנית
+    const x = cv.getContext('2d'); x.setTransform(2, 0, 0, 2, 0, 0);
     x.fillStyle = '#fff'; x.fillRect(0, 0, SZ, SZ);
     const L = this.layerA, vis = (c) => c && c.isConnected && c.style.display !== 'none';
     const c = vis(L.detail) ? L.detail : vis(L.base) ? L.base : null;
@@ -1314,10 +1417,9 @@ class Viewer {
         try { x.drawImage(c, sx, sy, S * kx, S * ky, 0, 0, SZ, SZ); } catch { /* ignore */ }
       }
     }
-    x.strokeStyle = '#d81b60'; x.lineWidth = 1.4; x.beginPath();
-    x.moveTo(SZ / 2, 6); x.lineTo(SZ / 2, SZ / 2 - 6); x.moveTo(SZ / 2, SZ / 2 + 6); x.lineTo(SZ / 2, SZ - 6);
-    x.moveTo(6, SZ / 2); x.lineTo(SZ / 2 - 6, SZ / 2); x.moveTo(SZ / 2 + 6, SZ / 2); x.lineTo(SZ - 6, SZ / 2); x.stroke();
-    x.beginPath(); x.arc(SZ / 2, SZ / 2, 1.6, 0, 7); x.fillStyle = '#d81b60'; x.fill();
+    // שכבת הסימונים: אותה קבוצת SVG של התצוגה (use), בהגדלה סביב הנקודה
+    const S = SZ / (Z * this.scale), ux = (this.viewX(a.x) - this.tx) / this.scale, uy = (a.y - this.ty) / this.scale;
+    ov.setAttribute('viewBox', `${ux - S / 2} ${uy - S / 2} ${S} ${S}`);
   }
   hideLoupe() { if (this.loupe) this.loupe.style.display = 'none'; }
   newItem(d, preview = false) {
@@ -1334,9 +1436,14 @@ class Viewer {
     } else if (kind === 'hl') {
       it.color = prefs.hcolor; it.fillOp = prefs.hop; it.width = 1 / sc;
     } else if (kind === 'shape') {
-      it.color = prefs.color; it.width = prefs.w / sc; it.op = prefs.op;
+      // העובי יחסי לתוכנית ולא לזום הנוכחי: קו שמצוירים אחרי הגדלה/הקטנה יוצא באותו עובי בדיוק (קודם הוא יצא דק/עבה יותר)
+      it.color = prefs.color; it.width = prefs.w / this.refScale(); it.op = prefs.op;
       if (!d.fromPen && (type === 'rect' || type === 'ellipse')) { it.fill = prefs.fill; it.fillOp = prefs.fillOp; }
       if (type === 'polyline') { it.fontSize = 14 / (380 / Math.min(this.pw, this.ph)); if (d.closed) it.closed = true; }
+      if (END_TYPES.has(type) && !(type === 'polyline' && d.closed)) { // קצוות לקו (חץ / עיגול…) – לפי הכלי (קו שזוהה מהעט מקבל את הקצוות של העט)
+        const e2 = (prefs.ends || {})[d.fromPen ? 'pen' : type] || [];
+        if (e2[0]) it.ls = e2[0]; if (e2[1]) it.le = e2[1];
+      }
     }
     if (isMeas(type)) {
       const ref = this.refScale();
@@ -1365,6 +1472,7 @@ class Viewer {
   }
   async addItem(it) {
     if (!CS.canMarkPlan(this.planId)) { UI.toast(tr('אין לך הרשאת סימון בתוכנית הזו'), { type: 'error' }); return; }
+    if (this._tap1 && performance.now() - this._tap1.t < 450) this._tap1.created = it.id; // נוצר מהקשה – אם תבוא לחיצה שנייה (בחירה), הוא יימחק
     await S.putItem(it.layer, it);
     this.items[it.layer].push(it);
     this.history.push({ before: null, after: clone(it) });
@@ -1430,8 +1538,11 @@ class Viewer {
     UI.toast(tr('נבחר סימן {0} מתוך {1} במקום הזה', ((i + 1) % list.length) + 1, list.length), { ms: 1400 });
   }
   hitHandle(p) {
-    const tol = 16 / this.scale;
-    return handlesOf(this.selected).find((hd) => Math.hypot(hd.x - p.x, hd.y - p.y) <= tol) || null;
+    const tol = (this._ptrType === 'touch' ? 24 : 16) / this.scale, it = this.selected;
+    const hd = handlesOf(it).find((q) => Math.hypot(q.x - p.x, q.y - p.y) <= tol);
+    if (hd) return hd;
+    if (canRotate(it)) { const r = rotHandle(it, this.scale); if (Math.hypot(r.x - p.x, r.y - p.y) <= tol) return { rot: true }; }
+    return null;
   }
   select(it, silent) {
     if (this._editBefore) this.commitEdit();
@@ -1444,9 +1555,24 @@ class Viewer {
     this.gSel.textContent = '';
     const it = this.selected;
     if (!it) return;
-    const sc = this.scale;
-    const b = boundsOf(it), pad = 6 / sc;
-    this.gSel.append(svg('rect', { x: b.x0 - pad, y: b.y0 - pad, width: b.x1 - b.x0 + pad * 2, height: b.y1 - b.y0 + pad * 2, fill: 'none', stroke: '#1d4e89', 'stroke-width': 1.5 / sc, 'stroke-dasharray': `${5 / sc} ${4 / sc}` }));
+    const sc = this.scale, pad = 6 / sc, dash = { fill: 'none', stroke: '#1d4e89', 'stroke-width': 1.5 / sc, 'stroke-dasharray': `${5 / sc} ${4 / sc}` };
+    if (itemRot(it)) this.gSel.append(svg('polygon', { points: rotCorners(it, pad).map((q) => `${q.x},${q.y}`).join(' '), ...dash })); // מסגרת מסובבת יחד עם הסימון
+    else { const b = boundsOf(it); this.gSel.append(svg('rect', { x: b.x0 - pad, y: b.y0 - pad, width: b.x1 - b.x0 + pad * 2, height: b.y1 - b.y0 + pad * 2, ...dash })); }
+    const editable = this.canEditItem(it);
+    if (editable && canRotate(it)) { // ידית סיבוב: עיגול עם חץ מעוגל מעל הסימון
+      const r = rotHandle(it, sc), R = 11 / sc, k = 5.2 / sc;
+      this.gSel.append(svg('line', { x1: r.base.x, y1: r.base.y, x2: r.x, y2: r.y, stroke: '#1d4e89', 'stroke-width': 1.5 / sc }));
+      this.gSel.append(svg('circle', { cx: r.x, cy: r.y, r: R, fill: '#fff', stroke: '#1d4e89', 'stroke-width': 2 / sc, 'data-rot': 1 }));
+      const a0 = -0.35 * Math.PI, a1 = 1.15 * Math.PI, P = (a) => `${r.x + Math.cos(a) * k} ${r.y + Math.sin(a) * k}`;
+      this.gSel.append(svg('path', { d: `M${P(a0)} A${k} ${k} 0 1 1 ${P(a1)}`, fill: 'none', stroke: '#1d4e89', 'stroke-width': 1.7 / sc, 'stroke-linecap': 'round' }));
+      const tip = { x: r.x + Math.cos(a1) * k, y: r.y + Math.sin(a1) * k }, ah = 2.6 / sc; // ראש החץ בסוף הקשת
+      this.gSel.append(svg('polygon', { points: `${tip.x - ah},${tip.y - ah * 0.2} ${tip.x + ah},${tip.y - ah * 0.2} ${tip.x},${tip.y + ah * 1.3}`, fill: '#1d4e89' }));
+      const g = this.gesture;
+      if (g && g.type === 'rotate' && g.ang != null) { // הזווית בזמן הסיבוב
+        const t = svg('text', { x: r.x, y: r.y - R - 6 / sc, 'font-size': 13 / sc, 'text-anchor': 'middle', fill: '#1d4e89', 'font-weight': 700, stroke: '#fff', 'stroke-width': 3.5 / sc, 'paint-order': 'stroke', direction: 'ltr', 'font-family': 'system-ui, Arial, sans-serif' });
+        t.textContent = Math.round(g.ang) + '°'; this.gSel.append(t);
+      }
+    }
     handlesOf(it).forEach((hd) => this.gSel.append(svg('circle', { cx: hd.x, cy: hd.y, r: 8 / sc, fill: '#fff', stroke: '#1d4e89', 'stroke-width': 2.5 / sc })));
   }
   async deleteSelected() {
@@ -2216,6 +2342,7 @@ class Viewer {
     clearTimeout(this.dt);
     document.removeEventListener('keydown', this.keyFn);
     window.removeEventListener('blur', this._blurFn);
+    window.removeEventListener('keydown', this._ctrlCap, true); window.removeEventListener('keyup', this._ctrlCap, true);
     this._nameSub?.();
     document.removeEventListener('keyup', this.keyUpFn);
     this.ro?.disconnect();

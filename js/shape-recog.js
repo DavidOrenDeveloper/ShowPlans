@@ -56,7 +56,7 @@ export function recognize(pts, scale = 1) {
   const diag = Math.hypot(x1 - x0, y1 - y0) || 1;
   const closed = d(first, last) < Math.max(0.2 * len, 0.12 * diag) && len > 1.6 * diag * 0.9 && (x1 - x0) > 0 && (y1 - y0) > 0;
 
-  if (!closed) return { type: 'line', pts: [first, last] };
+  if (!closed) return openStroke(pts, scale, len, diag);
 
   const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = (x1 - x0) / 2, ry = (y1 - y0) / 2;
   // התאמה לאליפסה: ממוצע |k-1| קטן
@@ -84,6 +84,63 @@ export function recognize(pts, scale = 1) {
   }
   if (n >= 3 && n <= 8) return { type: 'polyline', pts: corners, closed: true };
   return null;
+}
+
+// ---------- קו פתוח: קו ישר אחד, או מסלול של כמה קטעים ישרים (הולכים ישר, פונים, שוב ישר…) ----------
+// RDP שמחזיר אינדקסים (כדי להתאים אחר כך קו ישר לכל קטע לפי כל הנקודות שלו)
+function rdpIdx(pts, i0, i1, eps, out) {
+  let max = 0, idx = -1;
+  for (let i = i0 + 1; i < i1; i++) { const dd = perpDist(pts[i], pts[i0], pts[i1]); if (dd > max) { max = dd; idx = i; } }
+  if (idx < 0 || max <= eps) { out.push(i1); return; }
+  rdpIdx(pts, i0, idx, eps, out); rdpIdx(pts, idx, i1, eps, out);
+}
+// קו ישר שעובר הכי קרוב לכל הנקודות (Total Least Squares): נקודה + כיוון
+function fitLine(pts) {
+  const n = pts.length; let mx = 0, my = 0;
+  for (const p of pts) { mx += p.x; my += p.y; } mx /= n; my /= n;
+  let sxx = 0, syy = 0, sxy = 0;
+  for (const p of pts) { const dx = p.x - mx, dy = p.y - my; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; }
+  const th = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  return { p: { x: mx, y: my }, d: { x: Math.cos(th), y: Math.sin(th) } };
+}
+function intersect(A, B) {
+  const den = A.d.x * B.d.y - A.d.y * B.d.x;
+  if (Math.abs(den) < 0.12) return null; // כמעט מקבילים
+  const t = ((B.p.x - A.p.x) * B.d.y - (B.p.y - A.p.y) * B.d.x) / den;
+  return { x: A.p.x + A.d.x * t, y: A.p.y + A.d.y * t };
+}
+const project = (L, q) => { const t = (q.x - L.p.x) * L.d.x + (q.y - L.p.y) * L.d.y; return { x: L.p.x + L.d.x * t, y: L.p.y + L.d.y * t }; };
+
+export function openStroke(pts, scale, len, diag) {
+  const first = pts[0], last = pts[pts.length - 1];
+  const eps = Math.max(0.035 * diag, 7 / scale); // רעד היד קטן מזה ונבלע
+  const idx = [0]; rdpIdx(pts, 0, pts.length - 1, eps, idx);
+  // מאחדים פינות "רכות" (כמעט קו ישר) ומסירים קטעים זעירים (וו בהרמת האצבע / בתחילת הציור)
+  const minSeg = Math.max(14 / scale, 0.05 * len);
+  let changed = true;
+  while (changed && idx.length > 2) {
+    changed = false;
+    for (let k = 1; k < idx.length - 1; k++) {
+      if (angleAt(pts[idx[k - 1]], pts[idx[k]], pts[idx[k + 1]]) > 158) { idx.splice(k, 1); changed = true; break; }
+    }
+    if (!changed && idx.length > 2 && d(pts[idx[0]], pts[idx[1]]) < minSeg) { idx.splice(1, 1); changed = true; }
+    if (!changed && idx.length > 2 && d(pts[idx[idx.length - 2]], pts[idx[idx.length - 1]]) < minSeg) { idx.splice(idx.length - 2, 1); changed = true; }
+  }
+  if (idx.length <= 2) return { type: 'line', pts: [first, last] }; // קו אחד: מהנקודה הראשונה עד האחרונה
+  // קו ישר לכל קטע (לפי כל הנקודות שלו, בלי הקצוות הקרובים לפינה), והפינות = החיתוך בין הקווים
+  const lines = [];
+  for (let k = 0; k < idx.length - 1; k++) {
+    const a = idx[k], b = idx[k + 1], m = Math.max(0, Math.floor((b - a) * 0.15));
+    const seg = pts.slice(a + m, b - m + 1);
+    lines.push(seg.length >= 2 ? fitLine(seg) : fitLine([pts[a], pts[b]]));
+  }
+  const out = [project(lines[0], first)];
+  for (let k = 0; k < lines.length - 1; k++) {
+    const x = intersect(lines[k], lines[k + 1]), c = pts[idx[k + 1]];
+    out.push(x && d(x, c) < eps * 4 ? x : c);
+  }
+  out.push(project(lines[lines.length - 1], last));
+  return { type: 'polyline', pts: out };
 }
 
 // הצמדת זווית לכפולות של 45° אם קרוב (למשיכת קו ישר)

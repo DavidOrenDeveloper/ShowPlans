@@ -19,6 +19,13 @@ const f = (n) => (Math.abs(n) < 1e-9 ? '0' : (+n.toFixed(4)).toString());
 const mul = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
 const inv = (m) => { const d = m[0] * m[3] - m[1] * m[2]; return [m[3] / d, -m[1] / d, -m[2] / d, m[0] / d, (m[2] * m[5] - m[3] * m[4]) / d, (m[1] * m[4] - m[0] * m[5]) / d]; };
 const K = 0.5522847498;
+// transform="rotate(a cx cy)" -> מטריצה
+function rotOf(tf) {
+  const m = /rotate\(\s*([-\d.e]+)[\s,]+([-\d.e]+)[\s,]+([-\d.e]+)\s*\)/.exec(tf || '');
+  if (!m) return null;
+  const a = (parseFloat(m[1]) * Math.PI) / 180, cx = parseFloat(m[2]), cy = parseFloat(m[3]), c = Math.cos(a), s = Math.sin(a);
+  return [c, s, -s, c, cx - c * cx + s * cy, cy - s * cx - c * cy];
+}
 
 // ---- המרת צמתי SVG (מ-drawItem) לפקודות PDF ----
 function pathOf(el) {
@@ -133,52 +140,80 @@ async function drawItems(page, v, tile, M) {
   const labels = [];
   for (const it of items) {
     const it2 = fixed ? v.fixedMeasure(it) : it, node = drawItem(v.withNo ? v.withNo(it2) : it2, { ...cx, cal: v.calFor(it, pageNum) });
+    const R = rotOf(node.getAttribute('transform')); // סימון מסובב
+    if (R) page.ops.push(`q ${R.map(f).join(' ')} cm`);
     const texts = [];
     for (const el of node.querySelectorAll('*')) {
       const t = el.tagName.toLowerCase();
       if (t === 'text' || (it.type === 'text' && t === 'rect')) texts.push(el); else shape(page, el);
     }
-    if (texts.length) labels.push(texts);
+    if (R) page.ops.push('Q');
+    if (texts.length) labels.push([texts, R ? mul(M, R) : M]);
   }
   page.ops.push('Q');
-  for (const texts of labels) await labelImage(page, texts, M, 1e9);
+  for (const [texts, M2] of labels) await labelImage(page, texts, M2, 1e9);
   void sc;
+}
+
+// עמוד מקור -> Form XObject. בלי שכפול: אם לעמוד יש זרם תוכן אחד, הוא עצמו הופך ל-XObject (הבייטים הדחוסים המקוריים, בלי פריסה ודחיסה מחדש).
+// (קודם: pdf-lib העתיק את העמוד וגם בנה ממנו XObject חדש – תוכן העמוד נשמר פעמיים, ועוד פעם לכל אזור/עותק נוסף של אותו עמוד)
+async function pageForm(out, L, cp) {
+  const { PDFName, PDFArray, PDFRef, PDFRawStream } = L;
+  const ctx = out.context, node = cp.node, N = (x) => PDFName.of(x);
+  const mb = cp.getMediaBox(), bbox = [mb.x, mb.y, mb.x + mb.width, mb.y + mb.height];
+  const res = node.Resources();
+  const raw = node.get(N('Contents'));
+  const one = raw instanceof PDFRef ? raw : (raw instanceof PDFArray && raw.size() === 1 && raw.get(0) instanceof PDFRef ? raw.get(0) : null);
+  let ref = null;
+  if (one && ctx.lookup(one) instanceof PDFRawStream) {
+    const d = ctx.lookup(one).dict;
+    d.set(N('Type'), N('XObject')); d.set(N('Subtype'), N('Form')); d.set(N('FormType'), ctx.obj(1));
+    d.set(N('BBox'), ctx.obj(bbox)); d.set(N('Matrix'), ctx.obj([1, 0, 0, 1, 0, 0]));
+    const rr = node.get(N('Resources')) || res; if (rr) d.set(N('Resources'), rr);
+    ref = one;
+  } else {
+    const ep = await out.embedPage(cp, { left: bbox[0], bottom: bbox[1], right: bbox[2], top: bbox[3] }, [1, 0, 0, 1, 0, 0]);
+    await ep.embed();
+    ref = ep.ref;
+    const arr = raw instanceof PDFArray ? raw.asArray() : [raw];
+    for (const r of arr) if (r instanceof PDFRef) ctx.delete(r); // זרמי התוכן המקוריים כבר בתוך ה-XObject
+  }
+  ctx.delete(cp.ref); // העמוד המועתק עצמו לא נכנס לקובץ
+  return ref;
 }
 
 // sheets: [{ pw, ph, tiles: [{ v, pageNum, rect, dest, fixed, layers }] }] (ביחידות נקודה; מקור למעלה-שמאל)
 export async function buildVectorPdf(sheets, { onProgress } = {}) {
   const L = await lib();
-  const { PDFDocument } = L;
+  const { PDFDocument, PDFName } = L;
   const out = await PDFDocument.create();
-  const srcs = new Map(), embedded = new Map();
   const total = sheets.reduce((a, s) => a + s.tiles.length, 0);
+  // כל עמוד מקור מועתק פעם אחת בלבד (גם אם מופיע בכמה אזורים / דפים), וכל העמודים של אותו קובץ בהעתקה אחת – כך גופנים ותמונות משותפים לא משוכפלים
+  const need = new Map();
+  for (const sh of sheets) for (const t of sh.tiles) { if (!need.has(t.v.doc)) need.set(t.v.doc, new Set()); need.get(t.v.doc).add(t.pageNum); }
+  const forms = new Map();
+  for (const [doc, set] of need) {
+    const src = await PDFDocument.load(await doc.getData()); // מגן על PDF מוצפן: נכשל ואז עוברים להדפסה כתמונה
+    const nums = [...set].sort((a, b) => a - b);
+    for (const n of nums) { // הערות (כולל "AutoCAD SHX Text" הבלתי נראות), תמונות ממוזערות וכו' לא נכנסות לייצוא
+      const pn = src.getPage(n - 1).node;
+      for (const k of ['Annots', 'Thumb', 'B', 'PieceInfo', 'Metadata', 'StructParents', 'AA']) pn.delete(PDFName.of(k));
+    }
+    const copied = await out.copyPages(src, nums.map((n) => n - 1));
+    for (let i = 0; i < nums.length; i++) forms.set(doc, Object.assign(forms.get(doc) || {}, { [nums[i]]: await pageForm(out, L, copied[i]) }));
+  }
   let done = 0;
   for (const sh of sheets) {
     const page = new Page(out, sh.pw, sh.ph); page.L = L;
     for (const tile of sh.tiles) {
       onProgress?.(done++ / total);
       const { v, pageNum, rect, dest } = tile;
-      let src = srcs.get(v.doc);
-      if (!src) {
-        const bytes = await v.doc.getData();
-        src = await PDFDocument.load(bytes); // מגן על PDF מוצפן: נכשל ואז עוברים להדפסה כתמונה
-        srcs.set(v.doc, src);
-      }
       const pg = await v.doc.getPage(pageNum);
       const rot = (((pg.rotate || 0) + v.rotFor(pageNum)) % 360 + 360) % 360;
       const vp = pg.getViewport({ scale: 1, rotation: rot }), o1 = pg.getViewport({ scale: 1, rotation: pg.rotate || 0 });
-      const pts = [[rect.x0, rect.y0], [rect.x1, rect.y0], [rect.x1, rect.y1], [rect.x0, rect.y1]].map(([x, y]) => vp.convertToPdfPoint(x, y));
-      const bb = { left: Math.min(...pts.map((p) => p[0])), right: Math.max(...pts.map((p) => p[0])), bottom: Math.min(...pts.map((p) => p[1])), top: Math.max(...pts.map((p) => p[1])) };
-      const key = `${v.doc.fingerprints?.[0] || ''}|${pageNum}|${bb.left.toFixed(2)},${bb.bottom.toFixed(2)},${bb.right.toFixed(2)},${bb.top.toFixed(2)}`;
-      let ep = embedded.get(key);
-      if (!ep) {
-        const [cp] = await out.copyPages(src, [pageNum - 1]);
-        ep = await out.embedPage(cp, bb, [1, 0, 0, 1, 0, 0]);
-        embedded.set(key, ep);
-      }
       const sc = dest.w / (rect.x1 - rect.x0), t = vp.transform;
       const Mp = [sc * t[0], -sc * t[1], sc * t[2], -sc * t[3], sc * (t[4] - rect.x0) + dest.x, sh.ph - dest.y - sc * (t[5] - rect.y0)]; // PDF → דף הפלט
-      const name = page.xobj(ep.ref);
+      const name = page.xobj(forms.get(v.doc)[pageNum]);
       page.ops.push(`q ${f(dest.x)} ${f(sh.ph - dest.y - dest.h)} ${f(dest.w)} ${f(dest.h)} re W n`, '1 1 1 rg ' + `${f(dest.x)} ${f(sh.ph - dest.y - dest.h)} ${f(dest.w)} ${f(dest.h)} re f`);
       page.ops.push(`q ${Mp.map(f).join(' ')} cm /${name} Do Q`);
       const Mi = mul(Mp, inv(o1.transform)); // קואורדינטות סימון (מרחב העמוד לפני סיבוב התצוגה) → דף הפלט
@@ -188,6 +223,6 @@ export async function buildVectorPdf(sheets, { onProgress } = {}) {
     page.finish();
   }
   onProgress?.(1);
-  const bytes = await out.save();
+  const bytes = await out.save({ useObjectStreams: true });
   return new Blob([bytes], { type: 'application/pdf' });
 }

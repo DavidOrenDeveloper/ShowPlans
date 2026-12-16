@@ -114,6 +114,109 @@ export function corners(pts) {
   return [{ x: b.x0, y: b.y0 }, { x: b.x1, y: b.y0 }, { x: b.x1, y: b.y1 }, { x: b.x0, y: b.y1 }];
 }
 
+// ---------- סיבוב סימונים ----------
+// קו / חץ / קו נקודות: הסיבוב "נאפה" לתוך הנקודות. מלבן / עיגול / הדגשה / טקסט: נשמר כזווית it.rot (מעלות, חיובי = עם כיוון השעון).
+// ציר הסיבוב: מלבן/עיגול/הדגשה – המרכז; טקסט – הפינה העליונה של התיבה (pts[0]), כדי שעריכת טקסט לא תזיז אותו. סיבוב מהידית תמיד סביב המרכז הנראה.
+export const ROT_TYPES = new Set(['line', 'arrow', 'polyline', 'rect', 'ellipse', 'text', 'highlight']);
+export const BOX_ROT = new Set(['rect', 'ellipse', 'highlight', 'text']);
+export const canRotate = (it) => !!it && ROT_TYPES.has(it.type);
+export const itemRot = (it) => (BOX_ROT.has(it.type) && it.rot ? +it.rot : 0);
+export function rotPt(p, c, deg) {
+  const r = (deg * Math.PI) / 180, cs = Math.cos(r), sn = Math.sin(r), dx = p.x - c.x, dy = p.y - c.y;
+  return { x: c.x + dx * cs - dy * sn, y: c.y + dx * sn + dy * cs };
+}
+export const normDeg = (a) => { a = (((a % 360) + 360) % 360); if (a > 180) a -= 360; return Math.round(a * 100) / 100; };
+export function rotPivot(it) {
+  if (it.type === 'text') return it.pts[0];
+  const b = bbox(it.pts); return { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 };
+}
+// המרכז הנראה של הסימון (סביבו מסובבים בידית)
+export function rotCenter(it) {
+  if (it.type === 'text') { const b = textBox(it); return rotPt({ x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 }, it.pts[0], itemRot(it)); }
+  const b = bbox(it.pts); return { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 };
+}
+// הזווית שמוצגת למשתמש: צורה עם זווית – הזווית שלה; קו – כיוון הקו מההתחלה לסוף (במעלות, ביחס למסך; viewRot = סיבוב התצוגה)
+export function itemAngle(it, viewRot = 0) {
+  if (BOX_ROT.has(it.type)) return normDeg(it.rot || 0);
+  const a = it.pts[0], b = it.pts[it.pts.length - 1];
+  return normDeg((Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI + viewRot);
+}
+const r2 = (q) => ({ ...q, x: +q.x.toFixed(2), y: +q.y.toFixed(2) });
+// סיבוב ב-delta מעלות סביב המרכז הנראה. מחזיר את השדות החדשים (pts, rot)
+export function rotateItem(before, delta) {
+  const c = rotCenter(before);
+  if (BOX_ROT.has(before.type)) {
+    const rot = normDeg((before.rot || 0) + delta);
+    const pts = before.type === 'text' ? [r2(rotPt(before.pts[0], c, delta))] : before.pts.map(r2);
+    return { rot, pts };
+  }
+  return { pts: before.pts.map((q) => ({ ...r2(rotPt(q, c, delta)), ...(q.m ? { m: true } : {}) })) };
+}
+// ידית הסיבוב: מעל הסימון (במערכת הצירים שלו). sc = פיקסלים ליחידת עמוד
+export function rotHandle(it, sc) {
+  const b = rawBounds(it), off = 34 / sc, cx = (b.x0 + b.x1) / 2;
+  const base = { x: cx, y: b.y0 - 7 / sc }, hd = { x: cx, y: b.y0 - off };
+  const R = itemRot(it);
+  if (!R) return { base, x: hd.x, y: hd.y };
+  const c = rotPivot(it), q = rotPt(hd, c, R);
+  return { base: rotPt(base, c, R), x: q.x, y: q.y };
+}
+
+// ---------- קצוות לקו (חץ, עיגול, ריבוע…) כמו ב-Foxit ----------
+// it.ls = קצה בהתחלה, it.le = קצה בסוף. ריק = בלי.
+export const ENDS = ['', 'arrow', 'arrowc', 'circle', 'square', 'diamond', 'bar', 'slash'];
+export const END_TYPES = new Set(['line', 'polyline', 'pen']);
+export const canEnds = (it) => !!it && END_TYPES.has(it.type) && !(it.type === 'polyline' && it.closed);
+export const endSize = (w) => Math.max(w * 5, 1e-6);
+// tip + כיוון החוצה (u) של קצה המסלול; L = כמה להתרחק לאחור כדי לקבוע כיוון יציב (בעט – בגלל רעד היד)
+function endDir(pts, atEnd, L) {
+  const n = pts.length, tip = atEnd ? pts[n - 1] : pts[0];
+  let from = null;
+  for (let k = 1; k < n; k++) { const q = atEnd ? pts[n - 1 - k] : pts[k]; if (dist(q, tip) > 1e-9) from = q; if (from && dist(q, tip) >= L) break; }
+  if (!from) return null;
+  const d = dist(from, tip);
+  return { tip, ux: (tip.x - from.x) / d, uy: (tip.y - from.y) / d };
+}
+// קיצור הקו בקצה (כדי שקצה הקו לא יבלוט מתוך חץ מלא)
+function trimTail(p, t) {
+  let acc = 0;
+  for (let i = p.length - 1; i > 0; i--) {
+    const a = p[i - 1], b = p[i], l = dist(a, b);
+    if (acc + l >= t) { const r = (t - acc) / (l || 1); return [...p.slice(0, i), { x: b.x + (a.x - b.x) * r, y: b.y + (a.y - b.y) * r }]; }
+    acc += l;
+  }
+  return [p[0], p[0]];
+}
+export function endMarkerEls(kind, e, s, col, w, op = 1) {
+  const { tip, ux, uy } = e, nx = -uy, ny = ux;
+  const P = (a, b) => `${+(tip.x + ux * a + nx * b).toFixed(4)},${+(tip.y + uy * a + ny * b).toFixed(4)}`;
+  const xy = (a, b) => ({ x: tip.x + ux * a + nx * b, y: tip.y + uy * a + ny * b });
+  const st = { stroke: col, 'stroke-width': w, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'stroke-opacity': op };
+  const fl = { fill: col, 'fill-opacity': op, stroke: col, 'stroke-width': w * 0.3, 'stroke-linejoin': 'round', 'stroke-opacity': op };
+  const ln = (a, b) => svg('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y, ...st });
+  switch (kind) {
+    case 'arrow': return [svg('polyline', { points: `${P(-s, s * 0.5)} ${P(0, 0)} ${P(-s, -s * 0.5)}`, ...st })];
+    case 'arrowc': return [svg('polygon', { points: `${P(0, 0)} ${P(-s, s * 0.5)} ${P(-s, -s * 0.5)}`, ...fl })];
+    case 'circle': return [svg('circle', { cx: tip.x, cy: tip.y, r: s * 0.36, ...fl })];
+    case 'square': { const k = s * 0.34; return [svg('polygon', { points: `${P(k, k)} ${P(k, -k)} ${P(-k, -k)} ${P(-k, k)}`, ...fl })]; }
+    case 'diamond': return [svg('polygon', { points: `${P(s * 0.5, 0)} ${P(0, s * 0.34)} ${P(-s * 0.5, 0)} ${P(0, -s * 0.34)}`, ...fl })];
+    case 'bar': return [ln(xy(0, s * 0.6), xy(0, -s * 0.6))];
+    case 'slash': return [ln(xy(s * 0.35, s * 0.6), xy(-s * 0.35, -s * 0.6))];
+    default: return [];
+  }
+}
+// מחזיר { pts: נקודות הקו אחרי קיצור, els: צורות הקצוות }
+function withEnds(it, pts, col, w, op) {
+  if (!(it.ls || it.le) || pts.length < 2 || col === 'none') return { pts, els: [] };
+  let total = 0; for (let i = 1; i < pts.length; i++) total += dist(pts[i - 1], pts[i]);
+  const s = Math.min(endSize(w), total * 0.45), L = it.type === 'pen' ? s * 1.2 : 0;
+  const els = []; let out = pts;
+  const e0 = it.ls ? endDir(pts, false, L) : null, e1 = it.le ? endDir(pts, true, L) : null;
+  if (e1) { els.push(...endMarkerEls(it.le, e1, s, col, w, op)); if (it.le === 'arrowc') out = trimTail(out, s * 0.8); }
+  if (e0) { els.push(...endMarkerEls(it.ls, e0, s, col, w, op)); if (it.ls === 'arrowc') out = trimTail(out.slice().reverse(), s * 0.8).reverse(); }
+  return { pts: out, els };
+}
+
 // ---------- מידות ----------
 export const PAPER = [['A0', 841, 1189], ['A1', 594, 841], ['A2', 420, 594], ['A3', 297, 420], ['A4', 210, 297]];
 export function paperName(wPt, hPt) {
@@ -232,9 +335,11 @@ export function drawItem(it, cx) {
   const stroke = { stroke: col, 'stroke-width': col === 'none' ? 0 : w, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'stroke-opacity': mOp ? 1 : op };
   const fillAttrs = hasFill(it) ? { fill: it.fill, 'fill-opacity': it.fillOp == null ? 0.3 : it.fillOp } : {};
   switch (it.type) {
-    case 'line':
-      g.append(svg('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y, ...stroke }));
+    case 'line': {
+      const E = withEnds(it, [a, b], col, w, stroke['stroke-opacity']), q0 = E.pts[0], q1 = E.pts[E.pts.length - 1];
+      g.append(svg('line', { x1: q0.x, y1: q0.y, x2: q1.x, y2: q1.y, ...stroke }), ...E.els);
       break;
+    }
     case 'arrow': {
       const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
       const hl = Math.min(len * 0.6, w * 5), hw = hl * 0.5;
@@ -258,12 +363,15 @@ export function drawItem(it, cx) {
       g.append(svg('rect', { x: r.x0, y: r.y0, width: r.x1 - r.x0, height: r.y1 - r.y0, fill: it.color, 'fill-opacity': it.fillOp == null ? 0.35 : it.fillOp, stroke: 'none' }));
       break;
     }
-    case 'pen':
-      g.append(svg('path', { d: 'M' + p.map((q) => `${q.x} ${q.y}`).join(' L'), ...stroke }));
+    case 'pen': {
+      const E = withEnds(it, p, col, w, stroke['stroke-opacity']);
+      g.append(svg('path', { d: 'M' + E.pts.map((q) => `${q.x} ${q.y}`).join(' L'), ...stroke }), ...E.els);
       break;
+    }
     case 'polyline': {
-      const d = 'M' + p.map((q) => `${q.x} ${q.y}`).join(' L') + (it.closed && p.length > 2 ? ' Z' : '');
-      g.append(svg('path', { d, ...stroke, ...(it.closed ? fillAttrs : {}) }));
+      const E = it.closed ? { pts: p, els: [] } : withEnds(it, p, col, w, stroke['stroke-opacity']);
+      const d = 'M' + E.pts.map((q) => `${q.x} ${q.y}`).join(' L') + (it.closed && p.length > 2 ? ' Z' : '');
+      g.append(svg('path', { d, ...stroke, ...(it.closed ? fillAttrs : {}) }), ...E.els);
       if (it.showLen && p.length >= 2) {
         const mid = p[Math.floor((p.length - 1) / 2)], nxt = p[Math.floor((p.length - 1) / 2) + 1] || mid;
         const fs = it.fontSize || it.width * 4;
@@ -367,26 +475,40 @@ export function drawItem(it, cx) {
   // nolbl: מדידה בלי כיתוב על התוכנית (הערך מופיע רק ברשימת המדידות)
   if (it.nolbl && (isMeas(it.type) || it.type === 'polyline')) g.querySelectorAll('text').forEach((t) => t.remove());
   if (mOp) for (const el of g.querySelectorAll('*')) for (const k of ['fill-opacity', 'stroke-opacity']) { const v = el.getAttribute(k); el.setAttribute(k, String((v == null ? 1 : +v) * op)); }
+  const R = itemRot(it);
+  if (R) { const c = rotPivot(it); g.setAttribute('transform', `rotate(${R} ${c.x} ${c.y})`); }
   return g;
 }
 
-export function boundsOf(it) {
+// גבולות בלי סיבוב (במערכת הצירים של הסימון)
+export function rawBounds(it) {
   if (it.type === 'text') return textBox(it);
   if (it.type === 'circle') { const r = dist(it.pts[0], it.pts[1]); return { x0: it.pts[0].x - r, y0: it.pts[0].y - r, x1: it.pts[0].x + r, y1: it.pts[0].y + r }; }
   if (it.type === 'path') return bbox(pathSample(it.pts));
   return bbox(it.pts);
 }
+// פינות המסגרת אחרי סיבוב (pad = מרווח)
+export function rotCorners(it, pad = 0) {
+  const b = rawBounds(it), R = itemRot(it), c = rotPivot(it);
+  const cs = [{ x: b.x0 - pad, y: b.y0 - pad }, { x: b.x1 + pad, y: b.y0 - pad }, { x: b.x1 + pad, y: b.y1 + pad }, { x: b.x0 - pad, y: b.y1 + pad }];
+  return R ? cs.map((q) => rotPt(q, c, R)) : cs;
+}
+export function boundsOf(it) {
+  return itemRot(it) ? bbox(rotCorners(it)) : rawBounds(it);
+}
 
 // ידיות עריכה. לטקסט: ידית אחת בפינה הימנית-תחתונה לשינוי גודל.
 export function handlesOf(it) {
   if (it.type === 'pen') return [];
-  if (it.type === 'text') { const b = textBox(it); return [{ x: b.x1, y: b.y1, idx: 0, resize: true }]; }
-  if (RECT_TYPES.has(it.type)) return corners(it.pts).map((c, i) => ({ ...c, idx: i }));
+  const R = itemRot(it);
+  if (it.type === 'text') { const b = textBox(it), q = R ? rotPt({ x: b.x1, y: b.y1 }, it.pts[0], R) : { x: b.x1, y: b.y1 }; return [{ x: q.x, y: q.y, idx: 0, resize: true }]; }
+  if (RECT_TYPES.has(it.type)) { const c0 = rotPivot(it); return corners(it.pts).map((c, i) => ({ ...(R ? rotPt(c, c0, R) : c), idx: i })); }
   return it.pts.map((c, i) => ({ ...c, idx: i }));
 }
 
 // בדיקת פגיעה. tol ביחידות עמוד.
 export function hitItem(it, p, tol) {
+  { const R = itemRot(it); if (R) p = rotPt(p, rotPivot(it), -R); } // סימון מסובב: בודקים במערכת הצירים שלו
   const q = it.pts, w = isNoStroke(it) ? 0 : (it.width || 0) / 2;
   const filled = hasFill(it);
   switch (it.type) {
