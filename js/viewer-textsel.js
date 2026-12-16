@@ -20,6 +20,7 @@ export function installTextSel(V) {
         const P = [];
         if (d.ocr && d.words) for (const w of d.words) { if (String(d.text.slice(w.s, w.e)).trim()) P.push({ s: w.s, e: w.e, r: { x: w.x, y: w.y, w: w.w, h: w.h }, chars: false }); }
         else if (d.ranges) for (const g of d.ranges) {
+          if (g.r) { if (String(d.text.slice(g.start, g.end)).trim()) P.push({ s: g.start, e: g.end, r: g.r, chars: false }); continue; } // מילה של טקסט SHX
           if (!g.it.str || !g.it.str.trim()) continue;
           const r = d.rects(g.start, g.end)[0];
           if (r && r.w > 0 && r.h > 0) P.push({ s: g.start, e: g.end, r, chars: true });
@@ -56,13 +57,13 @@ export function installTextSel(V) {
           if (r && inside(r, B)) { if (cur && cur.e === i) cur.e = i + 1; else { cur = { s: i, e: i + 1 }; spans.push(cur); } }
         }
       }
-      this.tsSet(d, spans);
+      this.tsSet(d, spans, B);
     },
     // לחיצה: בוחרת את המילה שמתחת לאצבע / לסמן
     async tsSelectAt(q) {
       const d = await this.tsData(), tol = 4 / this.scale;
       const p = d.pieces.find((x) => q.x >= x.r.x - tol && q.x <= x.r.x + x.r.w + tol && q.y >= x.r.y - tol && q.y <= x.r.y + x.r.h + tol);
-      if (!p) { this.tsClear(); return; }
+      if (!p) { this.tsClear(); if (this.tsBadAt(d, { x0: q.x - tol, y0: q.y - tol, x1: q.x + tol, y1: q.y + tol })) this.tsBadToast(); return; }
       let s = p.s, e = p.e;
       if (p.chars) {
         for (let i = p.s; i < p.e; i++) {
@@ -74,14 +75,19 @@ export function installTextSel(V) {
       }
       this.tsSet(d, [{ s, e }]);
     },
-    tsSet(d, spans) {
+    // טקסט AutoCAD שנשמר בקובץ פגום (עדיין בלי OCR) בתוך האזור
+    tsBadAt(d, B) { return (d.bad || []).some((r) => hits(r, B)); },
+    tsBadToast() { UI.toast(tr('הטקסט באזור הזה נשמר בקובץ בצורה פגומה (גופן SHX עברי ישן של AutoCAD), ולכן אי אפשר לבחור אותו. אפשר לשחזר אותו בזיהוי טקסט (OCR) מהתפריט ⋮.'), { ms: 6500 }); },
+    tsSet(d, spans, B) {
       spans = spans.filter((sp) => d.text.slice(sp.s, sp.e).trim());
       if (!spans.length) {
         this.tsClear();
-        if (!d.pieces.length) UI.toast(tr('בעמוד הזה אין טקסט שאפשר לבחור (כנראה סריקה). אפשר להפעיל זיהוי טקסט (OCR) מהתפריט ⋮.'), { ms: 4500 });
+        if (B && this.tsBadAt(d, B)) this.tsBadToast();
+        else if (!d.pieces.length) UI.toast(tr('בעמוד הזה אין טקסט שאפשר לבחור (כנראה סריקה). אפשר להפעיל זיהוי טקסט (OCR) מהתפריט ⋮.'), { ms: 4500 });
+        else if (B) UI.toast(tr('לא נמצא טקסט שאפשר לבחור בתוך המסגרת. ייתכן שהטקסט הזה הוא חלק מהציור ולא טקסט.'), { ms: 4000 });
         return;
       }
-      for (const sp of spans) { const rs = d.rects(sp.s, sp.e); sp.r = rs.reduce((u, r) => (u ? { x: Math.min(u.x, r.x), y: Math.min(u.y, r.y), w: Math.max(u.x + u.w, r.x + r.w) - Math.min(u.x, r.x), h: Math.max(u.y + u.h, r.y + r.h) - Math.min(u.y, r.y) } : { ...r }), null); }
+      for (const sp of spans) { const rs = d.rects(sp.s, sp.e); sp.v = rs.some((r) => r.v); sp.r = rs.reduce((u, r) => (u ? { x: Math.min(u.x, r.x), y: Math.min(u.y, r.y), w: Math.max(u.x + u.w, r.x + r.w) - Math.min(u.x, r.x), h: Math.max(u.y + u.h, r.y + r.h) - Math.min(u.y, r.y) } : { ...r }), null); }
       const ok = spans.filter((sp) => sp.r);
       this.txtSel = { page: this.pageNum, spans: ok, text: this.tsText(d, ok) };
       this.tsPaint();
@@ -89,7 +95,18 @@ export function installTextSel(V) {
     },
     // מרכיב טקסט קריא: שורות מלמעלה למטה, ובכל שורה לפי כיוון הכתב (עברית מימין לשמאל)
     tsText(d, spans) {
-      const items = spans.map((sp) => ({ t: d.text.slice(sp.s, sp.e), r: sp.r, cy: sp.r.y + sp.r.h / 2 })).sort((a, b) => a.cy - b.cy);
+      const all = spans.map((sp) => ({ t: d.text.slice(sp.s, sp.e), r: sp.r, v: sp.v, cy: sp.r.y + sp.r.h / 2, cx: sp.r.x + sp.r.w / 2 }));
+      // טקסט אנכי (SHX מסובב): עמודות משמאל לימין, ובכל עמודה עברית מלמעלה למטה ואחרת מלמטה למעלה
+      const cols = [];
+      for (const it of all.filter((x) => x.v).sort((a, b) => a.cx - b.cx)) {
+        const C = cols.find((c) => Math.abs(c.cx - it.cx) < Math.min(c.w, it.r.w) * 0.55);
+        if (C) C.items.push(it); else cols.push({ cx: it.cx, w: it.r.w, items: [it] });
+      }
+      const vtxt = cols.map((c) => {
+        const rtl = /[\u0590-\u05ff]/.test(c.items.map((x) => x.t).join(''));
+        return c.items.sort((a, b) => (rtl ? a.cy - b.cy : b.cy - a.cy)).map((x) => x.t).join(' ').replace(/\s+/g, ' ').trim();
+      });
+      const items = all.filter((x) => !x.v).sort((a, b) => a.cy - b.cy);
       const lines = [];
       for (const it of items) {
         const L = lines.find((l) => Math.abs(l.cy - it.cy) < Math.min(l.h, it.r.h) * 0.55);
@@ -108,7 +125,7 @@ export function installTextSel(V) {
           out += x.t;
         });
         return out.replace(/\s+/g, ' ').trim();
-      }).filter(Boolean).join('\n');
+      }).concat(vtxt).filter(Boolean).join('\n');
     },
     async tsCopy() {
       const t = this.txtSel?.text;

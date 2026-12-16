@@ -124,7 +124,8 @@ export async function init() {
   }
   emit();
   // המשך אינדוקס טקסט לגרסאות שלא הושלמו
-  setTimeout(() => { for (const v of P.versions.values()) if (!v.indexed && !v.broken) enqueueIndex(v.id); }, 4000);
+  // (IDXV: גרסת האינדקס. 2 = כולל טקסט AutoCAD SHX, ולכן קבצים שאונדקסו קודם מאונדקסים שוב פעם אחת)
+  setTimeout(() => { for (const v of P.versions.values()) if ((!v.indexed || (v.idxv || 1) < IDXV) && !v.broken) enqueueIndex(v.id); }, 4000);
 }
 
 export async function reload(doEmit = true) {
@@ -591,11 +592,12 @@ async function pump() {
 export async function reindexAll() {
   for (const v of P.versions.values()) { v.indexed = false; }
   await db.putMany('versions', [...P.versions.values()]);
-  const keep = (await db.getAll('textindex')).filter((r) => r.ocr); // תוצאות OCR נשמרות
+  const keep = (await db.getAll('textindex')).filter((r) => r.ocr || r.shxFix); // תוצאות OCR נשמרות
   await db.run(['textindex'], 'readwrite', async (t) => { t.objectStore('textindex').clear(); });
   if (keep.length) await db.putMany('textindex', keep);
   for (const v of P.versions.values()) if (!v.broken) enqueueIndex(v.id);
 }
+export const IDXV = 2;
 async function indexVersion(vid) {
   const v = P.versions.get(vid);
   if (!v || v.broken) return;
@@ -612,13 +614,15 @@ async function indexVersion(vid) {
     const text = await pageText(pg);
     pg.cleanup();
     chars += text.length;
-    if (text) rows.push({ id: `${vid}:${i}`, versionId: vid, planId: v.planId, page: i, text });
+    const old = await db.get('textindex', `${vid}:${i}`).catch(() => null);
+    if (old && old.shxFix) rows.push({ ...old, base: text, text: (text + ' ' + old.shxFix.map((f) => f.t).join(' ')).trim() }); // טקסט SHX ששוחזר ב-OCR נשמר
+    else if (text) rows.push({ id: `${vid}:${i}`, versionId: vid, planId: v.planId, page: i, text });
     if (rows.length >= 10) { await db.putMany('textindex', rows); rows = []; }
   }
   if (rows.length) await db.putMany('textindex', rows);
   await destroyDoc(doc);
   if (!P.versions.has(vid)) return;
-  v.indexed = true; v.hasText = chars > 0;
+  v.indexed = true; v.hasText = chars > 0 || !!v.ocr; v.idxv = IDXV;
   await db.put('versions', v);
 }
 

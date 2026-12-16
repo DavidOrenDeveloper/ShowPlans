@@ -1508,4 +1508,12 @@ export const EN = {
  "שם…": "Name…",
  "{0} (כולם)": "{0} (all)",
  "כל המדידה": "Whole measurement",
+ "זיהוי טקסט (OCR)": "Text recognition (OCR)",
+ "זיהוי טקסט (OCR)…": "Text recognition (OCR)…",
+ "הטקסט באזור הזה נשמר בקובץ בצורה פגומה (גופן SHX עברי ישן של AutoCAD), ולכן אי אפשר לבחור אותו. אפשר לשחזר אותו בזיהוי טקסט (OCR) מהתפריט ⋮.": "The text in this area was saved damaged in the file (old AutoCAD Hebrew SHX font), so it can't be selected. You can restore it with text recognition (OCR) from the ⋮ menu.",
+ "לא נמצא טקסט שאפשר לבחור בתוך המסגרת. ייתכן שהטקסט הזה הוא חלק מהציור ולא טקסט.": "No selectable text inside the box. This text may be part of the drawing rather than real text.",
+ "בקובץ יש טקסט של AutoCAD בגופן SHX עברי ישן, ש-AutoCAD שמר בקובץ בצורה פגומה (חלק מהאותיות חסרות): {0} שורות ב-{1} עמודים. אי אפשר לחפש או לבחור אותו עד שמשחזרים אותו. השחזור מזהה (OCR) רק את השורות האלה, במכשיר ובלי לשלוח כלום החוצה. הקובץ עצמו לא משתנה. כדאי לבדוק את התוצאה – הזיהוי לא מושלם.": "This file has AutoCAD text in an old Hebrew SHX font that AutoCAD saved damaged (some letters are missing): {0} lines on {1} pages. It can't be searched or selected until it's restored. Restoring recognizes (OCR) only these lines, on the device, without sending anything out. The file itself isn't changed. Check the result – recognition isn't perfect.",
+ "שחזר טקסט ({0} שורות)": "Restore text ({0} lines)",
+ "משחזר טקסט AutoCAD: שורה {0} מתוך {1} (עמוד {2})…": "Restoring AutoCAD text: line {0} of {1} (page {2})…",
+ "שוחזרו {0} מתוך {1} שורות טקסט AutoCAD. אפשר לבחור ולחפש אותן עכשיו.": "Restored {0} of {1} AutoCAD text lines. You can select and search them now.",
 };

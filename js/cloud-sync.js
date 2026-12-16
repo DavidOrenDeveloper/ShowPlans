@@ -86,7 +86,7 @@ function onPurged({ folderIds, planIds, versionIds }) {
 
 // ---------- המרות ----------
 const strip = (r0) => { const r = S.unwrap(r0); const o = {}; for (const [k, v] of Object.entries(r)) if (!k.startsWith('_') && k !== 'driveId') o[k] = v; return o; };
-const LOCAL_ONLY_VER = ['indexed', 'hasText', 'broken'];
+const LOCAL_ONLY_VER = ['indexed', 'hasText', 'broken', 'idxv'];
 async function blobToB64(blob) {
   return new Promise((res) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = () => res(''); r.readAsDataURL(blob); });
 }
@@ -381,7 +381,7 @@ async function pullAll() {
       if (r.deleted) { if (loc) purge.versionIds.push(r.id); continue; }
       const d = { ...r.data }; const th = d.thumb; delete d.thumb;
       puts.versions.push({ ...d, id: r.id, planId: r.plan_id, driveId: r.drive_file_id, _s: 1, _srv: r.updated_at,
-        indexed: loc?.indexed ?? false, hasText: loc?.hasText ?? false, broken: loc?.broken ?? false });
+        indexed: loc?.indexed ?? false, hasText: loc?.hasText ?? false, broken: loc?.broken ?? false, idxv: loc?.idxv });
       if (th && !(await db.get('thumbs', r.id))) thumbs.push({ id: r.id, blob: b64ToBlob(th) });
     }
     stage = 'apply';

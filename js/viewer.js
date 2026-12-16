@@ -8,7 +8,7 @@ import * as db from './db.js';
 import * as UI from './ui.js';
 import * as diag from './diag.js';
 import * as A from './actions.js';
-import { openPdf, pageText, destroyDoc } from './pdfio.js';
+import { openPdf, pageText, destroyDoc, shxItems, shxWords } from './pdfio.js';
 import * as SS from './smartsearch.js';
 import { Layer, mkCtx } from './layer.js';
 import { h, icon, uid, clamp, clone, fmtDate, natural } from './util.js';
@@ -1908,9 +1908,11 @@ class Viewer {
     if (this.textCache.has(i)) return this.textCache.get(i);
     const page = await this.doc.getPage(i);
     const tc = await page.getTextContent();
-    if (!tc.items.some((it) => typeof it.str === 'string' && it.str.trim())) { // עמוד סרוק: אם בוצע OCR משתמשים בו
+    const shx = await shxItems(page); // טקסט AutoCAD (SHX) שנשמר בהערות בלתי נראות
+    let row = null;
+    try { row = await db.get('textindex', `${this.version.id}:${i}`); } catch { /* ignore */ }
+    if (!tc.items.some((it) => typeof it.str === 'string' && it.str.trim()) && !shx.length) { // עמוד סרוק: אם בוצע OCR משתמשים בו
       try {
-        const row = await db.get('textindex', `${this.version.id}:${i}`);
         if (row && row.ocr && row.words) {
           this.safeCleanup(page);
           const words = row.words;
@@ -1929,6 +1931,18 @@ class Viewer {
       ranges.push({ start: text.length, end: text.length + it.str.length, it });
       text += it.str + (it.hasEOL ? ' ' : '');
     }
+    // SHX: כל מילה עם מלבן משלה. טקסט פגום ששוחזר ב-OCR (row.shxFix) נכנס במקומו
+    const fixes = (row && row.shxFix) || [];
+    const addWords = (it, str) => {
+      if (!str) return;
+      if (text && !/\s$/.test(text)) text += ' ';
+      const b = text.length;
+      for (const w of shxWords(it, str)) ranges.push({ start: b + w.s, end: b + w.e, r: w.r });
+      text += str + ' ';
+    };
+    for (const it of shx) if (it.str) addWords(it, it.str);
+    for (const f of fixes) addWords(f, f.t);
+    const bad = shx.filter((it) => it.bad && !fixes.some((f) => Math.abs(f.x - it.x) < 1 && Math.abs(f.y - it.y) < 1));
     const mc = document.createElement('canvas').getContext('2d');
     const RTL = /[\u0590-\u08FF]/;
     // חלק יחסי של רוחב המחרוזת עד אינדקס n (לפי מדידת פונט אמיתית, לא לפי מספר תווים)
@@ -1942,7 +1956,9 @@ class Viewer {
     const rects = (s, e) => {
       const out = [];
       for (const r of ranges) {
-        if (r.end <= s || r.start >= e || !r.it.str.length) continue;
+        if (r.end <= s || r.start >= e) continue;
+        if (r.r) { out.push({ ...r.r }); continue; }
+        if (!r.it.str.length) continue;
         const str = r.it.str;
         const a = Math.max(s - r.start, 0), b = Math.min(e - r.start, str.length);
         const t = r.it.transform;
@@ -1958,7 +1974,7 @@ class Viewer {
       return out;
     };
     this.safeCleanup(page);
-    const d = { text, rects, ranges };
+    const d = { text, rects, ranges, bad };
     this.textCache.set(i, d);
     return d;
   }
@@ -2040,31 +2056,46 @@ class Viewer {
     if (!this.version) return;
     const vid = this.version.id;
     const info = h('p', { class: 'msg' }, tr('בודק אילו עמודים חסרי טקסט…'));
-    const m = UI.openModal({ title: tr('זיהוי טקסט בסריקה (OCR)'), body: info, buttons: [{ text: tr('סגור'), value: false }] });
+    const m = UI.openModal({ title: tr('זיהוי טקסט (OCR)'), body: info, buttons: [{ text: tr('סגור'), value: false }] });
     let r;
     try { r = await OCR.pagesNeedingOcr(vid); } catch (e) { info.textContent = tr('הבדיקה נכשלה: ') + (e.message || e); return; }
     if (!r) { info.textContent = tr('הקובץ עדיין לא הורד למכשיר.'); return; }
-    if (!r.need.length) { info.textContent = tr('לכל העמודים כבר יש טקסט שניתן לחיפוש – אין צורך ב-OCR.'); return; }
+    const fix = r.fix || [];
+    if (!r.need.length && !fix.length) { info.textContent = tr('לכל העמודים כבר יש טקסט שניתן לחיפוש – אין צורך ב-OCR.'); return; }
     const cur = this.pageNum;
-    const choose = (pages) => { m.close(); this.runOcr(vid, pages); };
-    info.textContent = tr('נמצאו {0} עמודים בלי טקסט (סרוקים כתמונה) מתוך {1}. הזיהוי רץ במכשיר (עברית ואנגלית), בלי לשלוח כלום החוצה, ולוקח כמה שניות עד חצי דקה לעמוד בטלפון. הקובץ עצמו לא משתנה. הדיוק תלוי באיכות הסריקה – בכתב יד ובשרטוטים מסובכים הוא נמוך.', r.need.length, r.total);
+    const choose = (pages, fixPages) => { m.close(); this.runOcr(vid, pages, fixPages); };
+    const lines = fix.reduce((a, f) => a + f.n, 0);
+    const txt = [];
+    if (r.need.length) txt.push(tr('נמצאו {0} עמודים בלי טקסט (סרוקים כתמונה) מתוך {1}. הזיהוי רץ במכשיר (עברית ואנגלית), בלי לשלוח כלום החוצה, ולוקח כמה שניות עד חצי דקה לעמוד בטלפון. הקובץ עצמו לא משתנה. הדיוק תלוי באיכות הסריקה – בכתב יד ובשרטוטים מסובכים הוא נמוך.', r.need.length, r.total));
+    if (fix.length) txt.push(tr('בקובץ יש טקסט של AutoCAD בגופן SHX עברי ישן, ש-AutoCAD שמר בקובץ בצורה פגומה (חלק מהאותיות חסרות): {0} שורות ב-{1} עמודים. אי אפשר לחפש או לבחור אותו עד שמשחזרים אותו. השחזור מזהה (OCR) רק את השורות האלה, במכשיר ובלי לשלוח כלום החוצה. הקובץ עצמו לא משתנה. כדאי לבדוק את התוצאה – הזיהוי לא מושלם.', lines, fix.length));
+    info.textContent = txt.join('\n\n');
+    info.style.whiteSpace = 'pre-line';
     const foot = m.el.querySelector('.modal-foot');
-    const b1 = h('button', { class: 'btn', onclick: () => choose(r.need.includes(cur) ? [cur] : [r.need[0]]) }, tr('העמוד הנוכחי בלבד'));
-    const b2 = h('button', { class: 'btn primary', onclick: () => choose(r.need) }, tr('כל {0} העמודים', r.need.length));
-    foot.prepend(b2); foot.prepend(b1);
+    const curNeed = r.need.includes(cur) ? [cur] : [], curFix = fix.filter((f) => f.page === cur);
+    const multi = r.total > 1 && (curNeed.length || curFix.length) && (r.need.length + fix.length > curNeed.length + curFix.length);
+    const b1 = multi ? h('button', { class: 'btn', onclick: () => choose(curNeed, curFix) }, tr('העמוד הנוכחי בלבד')) : null;
+    const b2 = h('button', { class: 'btn primary', onclick: () => choose(r.need, fix) }, r.need.length ? tr('כל {0} העמודים', new Set([...r.need, ...fix.map((f) => f.page)]).size) : tr('שחזר טקסט ({0} שורות)', lines));
+    foot.prepend(b2); if (b1) foot.prepend(b1);
   }
-  async runOcr(vid, pages) {
+  async runOcr(vid, pages, fixPages = []) {
     let cancel = false;
     const status = h('p', { class: 'msg' }, tr('טוען רכיבי זיהוי (בפעם הראשונה זה לוקח קצת)…'));
     const m = UI.openModal({ title: tr('מזהה טקסט…'), body: status, cancelable: false, buttons: [{ text: tr('עצור'), value: false, onClick: () => { cancel = true; status.textContent = tr('עוצר אחרי העמוד הנוכחי…'); return false; } }] });
     try {
-      const res = await OCR.ocrVersion(vid, pages, {
+      const res = pages.length ? await OCR.ocrVersion(vid, pages, {
         isCancelled: () => cancel || this.dead,
         onProgress: (p) => { if (p.page) status.textContent = tr('מזהה עמוד {0} ({1} מתוך {2})…', p.page, p.done + 1, p.total); },
-      });
+      }) : { found: 0 };
+      const fx = fixPages.length && !cancel && !this.dead ? await OCR.fixShxVersion(vid, fixPages, {
+        isCancelled: () => cancel || this.dead,
+        onProgress: (p) => { if (p.page) status.textContent = tr('משחזר טקסט AutoCAD: שורה {0} מתוך {1} (עמוד {2})…', p.done + 1, p.total, p.page); },
+      }) : null;
       m.close();
       this.textCache.clear();
-      UI.toast(res.found ? tr('זוהה טקסט ב-{0} עמודים. אפשר לחפש עכשיו.', res.found) : tr('לא זוהה טקסט (הסריקה ריקה או באיכות נמוכה מדי).'), { ms: 5000 });
+      const msg = [];
+      if (pages.length) msg.push(res.found ? tr('זוהה טקסט ב-{0} עמודים. אפשר לחפש עכשיו.', res.found) : tr('לא זוהה טקסט (הסריקה ריקה או באיכות נמוכה מדי).'));
+      if (fx) msg.push(tr('שוחזרו {0} מתוך {1} שורות טקסט AutoCAD. אפשר לבחור ולחפש אותן עכשיו.', fx.found, fx.lines));
+      UI.toast(msg.join(' '), { ms: 6000 });
       if (this.search) this.runSearch(this.search.q, false);
     } catch (e) {
       m.close();
@@ -2113,7 +2144,7 @@ class Viewer {
       { label: tr('סובב ב-90°'), icon: 'rotate', onClick: () => this.rotate() },
       { label: tr('בחירת אזור: שמירה כתמונה / הדפסה'), icon: 'crop', onClick: () => this.setTool('region') },
       { label: this.cont ? tr('מצב עמוד בודד') : tr('גלילה רציפה (עמודים ברצף)'), icon: 'scroll', onClick: () => this.setCont(!this.cont) },
-      { label: tr('זיהוי טקסט בסריקה (OCR)…'), icon: 'search', onClick: () => this.ocrDialog() },
+      { label: tr('זיהוי טקסט (OCR)…'), icon: 'search', onClick: () => this.ocrDialog() },
       { label: tr('קבוצות סימונים (מה להציג, באיזו קבוצה לסמן)'), icon: 'layers', onClick: () => this.openPanel('groups') },
       { label: tr('שכבות (הצגה/הסתרה)'), icon: 'layers', onClick: () => this.layersDialog() },
       ...(this.canShareHere() ? [{ label: tr('שיתוף סימונים עם עובדים…'), icon: 'users', onClick: () => SH.shareDialog(this) }] : []),
