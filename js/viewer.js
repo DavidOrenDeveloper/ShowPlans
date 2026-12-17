@@ -1383,7 +1383,7 @@ class Viewer {
   // זכוכית מגדלת עגולה מעל האצבע: התוכנית + כל הסימונים (כולל מה שמזיזים/מציירים עכשיו), מוגדלים סביב הנקודה a.
   // finger = מיקום האצבע (הזכוכית מעליה, ואם אין מקום למעלה – לצד האצבע)
   showLoupe(a, finger) {
-    const SZ = 128, Z = 2.4;
+    const SZ = 128, Z = 2.2;
     if (!this.loupe) {
       const cv = h('canvas', { width: SZ * 2, height: SZ * 2 });
       const ov = svg('svg', { class: 'lp-ov', preserveAspectRatio: 'none', width: SZ, height: SZ });
@@ -1393,6 +1393,9 @@ class Viewer {
       for (const [x1, y1, x2, y2] of [[c, 8, c, c - 7], [c, c + 7, c, SZ - 8], [8, c, c - 7, c], [c + 7, c, SZ - 8, c]]) cross.append(svg('line', { x1, y1, x2, y2, ...st, stroke: '#fff', 'stroke-width': 3.6 }), svg('line', { x1, y1, x2, y2, ...st }));
       cross.append(svg('circle', { cx: c, cy: c, r: 1.8, fill: '#d81b60' }));
       this.loupe = h('div', { class: 'v-loupe' }, cv); this.loupe.append(ov, cross);
+      // העיצוב החיוני מוגדר כאן ולא רק ב-CSS: עיגול קטן וחתוך. אם קובץ ה-CSS ישן/חסר, הזכוכית לא הופכת למשטח לבן ענק שמסתיר את התוכנית
+      Object.assign(this.loupe.style, { position: 'absolute', zIndex: 7, width: SZ + 'px', height: SZ + 'px', boxSizing: 'content-box', borderRadius: '50%', overflow: 'hidden', border: '3px solid #fff', boxShadow: '0 2px 10px rgba(0,0,0,.45), 0 0 0 1px rgba(0,0,0,.3)', pointerEvents: 'none', background: '#fff', display: 'none' });
+      for (const el of [cv, ov, cross]) { Object.assign(el.style, { position: 'absolute', left: 0, top: 0, width: SZ + 'px', height: SZ + 'px', overflow: 'hidden' }); }
       this._lp = { cv, ov, use, cross };
       this.stage.append(this.loupe);
     }
@@ -1400,7 +1403,7 @@ class Viewer {
     cross.style.display = this.aim ? 'none' : ''; // במדידה יש כבר כוונת משלה (מוגדלת בתוך הזכוכית)
     use.setAttribute('href', '#' + this.gRot.id);
     lp.style.display = 'block';
-    const W = this.stage.clientWidth, Hh = this.stage.clientHeight, GAPY = 34;
+    const W = this.stage.clientWidth, Hh = this.stage.clientHeight, GAPY = 44; // מספיק גבוה כדי שהאצבע לא תסתיר את הזכוכית
     let left = finger.x - SZ / 2, top = Math.min(a.y, finger.y) - SZ - GAPY;
     if (top < 4) { top = clamp(finger.y - SZ / 2, 4, Hh - SZ - 4); left = finger.x < W / 2 ? finger.x + 56 : finger.x - SZ - 56; } // אין מקום למעלה: לצד האצבע
     lp.style.left = clamp(left, 4, W - SZ - 4) + 'px'; lp.style.top = top + 'px';

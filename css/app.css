@@ -676,7 +676,17 @@ body.bgp-on .toast { bottom: calc(150px + var(--safe-b)); }
 .cmp-row .check { display: inline-flex; align-items: center; gap: 6px; }
 
 /* זכוכית מגדלת לכיוון מדויק במגע */
-.v-loupe { position: absolute; z-index: 7; width: 132px; height: 132px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 2px 10px rgba(0,0,0,.45), 0 0 0 1px rgba(0,0,0,.3); pointer-events: none; background: #fff; display: none; }
+.v-loupe { position: absolute; z-index: 7; width: 128px; height: 128px; box-sizing: content-box; border-radius: 50%; overflow: hidden; border: 3px solid #fff; box-shadow: 0 2px 10px rgba(0,0,0,.45), 0 0 0 1px rgba(0,0,0,.3); pointer-events: none; background: #fff; display: none; }
+.v-loupe canvas { position: absolute; left: 0; top: 0; width: 128px; height: 128px; }
+.v-loupe .lp-ov { position: absolute; left: 0; top: 0; width: 128px; height: 128px; overflow: hidden; }
+/* בחירת קצה לקו */
+.endb { gap: 4px; padding-inline: 6px; }
+.endb svg, .menu-item svg.endpv { flex: none; }
+.st-row .endopt { padding: 2px 4px; min-width: 40px; }
+.rotctl { display: inline-flex; align-items: center; gap: 2px; }
+.rotctl .num { width: 64px; }
+.rotctl .ccw svg { transform: scaleX(-1); }
+.st-slider .num.wnum { width: 64px; }
 
 /* העלאה ברקע: פס קטן וניתן לגרירה (לא חוסם את המסך) */
 .syncbar { left: auto; inset-inline-start: 10px; transform: none; width: min(270px, calc(100vw - 20px)); bottom: calc(86px + var(--safe-b)); padding: 8px 12px !important; }
@@ -818,3 +828,4 @@ body.sync-bar-on .fab { bottom: calc(16px + var(--safe-b)); }
 /* ---------- בחירת טקסט מהתוכנית ---------- */
 .ts-prev { max-width: 380px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: #e3f2fd; border: 1px solid #90caf9; border-radius: 6px; padding: 3px 8px; font-size: 13px; color: #0d2a4a; }
 .v-stage[data-tool="textsel"] { cursor: text; }
+.st-row .st-l { min-width: 48px; font-size: 12.5px; opacity: .8; }
