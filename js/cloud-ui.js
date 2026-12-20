@@ -252,6 +252,16 @@ export async function usersDialog() {
         h('div', { class: 'u-main' }, h('b', {}, u.display_name || u.email), h('small', { dir: 'ltr' }, u.email), h('span', { class: 'role-badge' }, u.role === 'admin' ? tr('מנהל') : tr('עובד'))),
         u.id === cloud.user.id ? h('small', {}, tr('אתה')) : h('div', { class: 'u-btns' },
           u.role === 'admin' ? null : h('button', { class: 'btn sm', onclick: () => workerAccessDialog(u.id) }, tr('גישה לתוכניות')),
+          u.role === 'admin' ? null : (() => { // הרשאה למסך החריגים: ללא / צפייה / עריכה
+            const lv = (u.perms && u.perms.exc) || 'none';
+            const names = { none: tr('חריגים: ללא'), view: tr('חריגים: צפייה'), edit: tr('חריגים: עריכה') };
+            return h('button', { class: 'btn sm' + (lv !== 'none' ? ' primary' : ''), title: tr('מי רואה ומסמן חריגים. לחיצה מחליפה: ללא → צפייה → עריכה'), onclick: async () => {
+              const nx = { none: 'view', view: 'edit', edit: 'none' }[lv];
+              const { error: e2 } = await client().from('profiles').update({ perms: { ...(u.perms || {}), exc: nx } }).eq('id', u.id);
+              if (e2) { UI.alertBox(/perms/.test(e2.message || '') ? tr('צריך להריץ פעם אחת בשרת את הקובץ supabase/exceptions.sql (הוספת הרשאת חריגים).') : e2.message, { title: tr('שגיאה') }); return; }
+              load();
+            } }, icon('flag', 15), names[lv]);
+          })(),
           h('button', { class: 'btn sm', onclick: () => resetPass(u) }, tr('סיסמה חדשה')),
           h('button', { class: 'btn sm', onclick: () => exportData(u) }, tr('ייצוא מידע')),
           h('button', { class: 'btn sm danger', onclick: () => eraseData(u) }, tr('מחק מידע')),

@@ -13,6 +13,7 @@ import { getSort, setSort, getManual, setManual, getOpen, setOpen, FOLDER_MODES,
 import * as FI from './folder-import.js';
 import { pickFiles } from './actions.js';
 import * as S from './store.js';
+import { canExc, exceptionsScreen } from './exceptions.js';
 import * as UI from './ui.js';
 import * as A from './actions.js';
 import * as B from './backup.js';
@@ -161,6 +162,7 @@ function buildTop() {
     h('div', { class: 'brand-sm' }, tr('תוכניות')),
     h('div', { class: 'search-wrap' }, icon('search', 18), el.q),
     el.viewBtn,
+    h('button', { class: 'icon-btn exc-top', 'aria-label': tr('חריגים'), title: tr('חריגים – כל החריגים מכל התוכניות'), style: canExc() ? '' : 'display:none', onclick: () => exceptionsScreen() }, icon('flag')),
     h('button', { class: 'btn lang-top', 'aria-label': 'Language / שפה', onclick: toggleLang }, icon('globe', 18), langButtonLabel()),
     h('button', { class: 'btn primary only-wide', onclick: (e) => addMenu(e.currentTarget) }, icon('plus', 18), tr('חדש')),
     h('button', { class: 'icon-btn', 'aria-label': tr('עוד'), onclick: (e) => mainMenu(e.currentTarget) }, icon('more')));
@@ -181,6 +183,7 @@ function addMenu(anchor) {
 
 function mainMenu(anchor) {
   UI.menu(anchor, [
+    ...(canExc() ? [{ label: tr('חריגים (כל התוכניות)'), icon: 'flag', onClick: () => exceptionsScreen() }] : []),
     { label: tr('מיון וסדר…'), icon: 'sliders', onClick: () => sortDialog() },
     ...(isCloud() ? [{ label: tr('הורד הכל למכשיר (לעבודה בלי קליטה)'), icon: 'cloud', onClick: () => downloadForOffline(null) }, { label: tr('פנה מקום: הסר הורדות מהמכשיר (נשאר בענן)'), icon: 'trash', onClick: () => removeFromDevice(null) }] : []),
     { label: tr('ניהול אחסון'), icon: 'drive', onClick: () => { location.hash = '#/storage'; } },
@@ -254,6 +257,7 @@ function renderSidebar0() {
   walk(null, 1);
   const foot = h('div', { class: 'sb-foot' },
     accountBox(),
+    canExc() ? h('button', { class: 'btn ghost block', onclick: () => exceptionsScreen() }, icon('flag', 18), tr('חריגים')) : null,
     h('button', { class: 'btn ghost block', onclick: () => { location.hash = '#/storage'; } }, icon('drive', 18), tr('ניהול אחסון')),
     ...(isAdmin() ? [h('button', { class: 'btn ghost block', onclick: () => { toggleSidebar(false); viewAsDialog(); } }, icon('users', 18), tr('צפייה כעובד'))] : []),
     h('button', { class: 'btn ghost block', onclick: () => B.backupDialog() }, icon('archive', 18), tr('גיבוי ושחזור')),
@@ -660,6 +664,14 @@ function openPlan(p, query) {
 }
 const cloudBadge = (p) => (needsDownload(p) ? h('span', { class: 'cloud-badge', title: tr('לא הורדה למכשיר') }, icon('cloud', 14)) : null);
 
+// שם מורחב: כל הגרסאות של התוכנית עם המספר, התאריך וההערה (V1 = הישנה ביותר)
+function verFull(p) {
+  const vs = [...S.versionsOf(p.id)].sort((a, b) => S.verNo(b) - S.verNo(a));
+  return h('div', { class: 'ver-full', onclick: (e) => e.stopPropagation() }, ...vs.map((v) => h('button', {
+    class: 'vf-row' + (v.id === p.currentVersionId ? ' cur' : ''), onclick: (e) => { e.stopPropagation(); openPlan(p, '?v=' + v.id); },
+  }, h('b', {}, 'V' + S.verNo(v)), ' ', fmtDate(v.date), v.id === p.currentVersionId ? h('span', { class: 'chip' }, tr('נוכחית')) : null, v.note ? h('small', {}, ' · ' + v.note) : null)));
+}
+
 function planCard(p, extra) {
   const k = key('p', p.id);
   const v = S.curVer(p);
@@ -669,8 +681,8 @@ function planCard(p, extra) {
   card.append(
     h('div', { class: 'thumb' }, v?.broken ? h('div', { class: 'thumb-warn' }, icon('alert', 28), h('small', {}, tr('לא ניתן להציג'))) : icon('file', 32), img, cloudBadge(p)),
     h('div', { class: 'meta' },
-      h('div', { class: 'name', title: p.name, onclick: (e) => { if (st.selMode || carry) return; e.stopPropagation(); e.currentTarget.classList.toggle('open'); } }, dn(p.name)), ovTags(p),
-      h('div', { class: 'sub' }, interleave([v?.pageCount ? tr('{0} עמ׳', v.pageCount) : null, fmtSize(v?.size), nver > 1 ? tr('V{0} ({1} גרסאות)', v.number, nver) : null].filter(Boolean))),
+      h('div', { class: 'name', title: p.name, onclick: (e) => { if (st.selMode || carry) return; e.stopPropagation(); const on = e.currentTarget.classList.toggle('open'); card.classList.toggle('nm-open', on); card.querySelector('.ver-full')?.remove(); if (on && nver > 1) e.currentTarget.parentNode.append(verFull(p)); } }, dn(p.name)), ovTags(p),
+      h('div', { class: 'sub' }, interleave([v?.pageCount ? tr('{0} עמ׳', v.pageCount) : null, fmtSize(v?.size), nver > 1 ? tr('V{0} ({1} גרסאות)', S.verNo(v), nver) : null].filter(Boolean))),
       extra ? h('div', { class: 'sub path' }, extra) : null),
     h('button', { class: 'icon-btn more', 'aria-label': tr('עוד'), onclick: (e) => { e.stopPropagation(); planMenu(p.id, e.currentTarget); } }, icon('more')));
   if (v) io.observe(img);

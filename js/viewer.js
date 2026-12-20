@@ -40,6 +40,8 @@ import { installArea } from './viewer-area.js';
 import { installGroups } from './viewer-groups.js';
 import { installTextSel } from './viewer-textsel.js';
 import { installMeasList } from './viewer-measlist.js';
+import { installExc } from './viewer-exc.js';
+import { canExc, canExcEdit, exceptionsScreen, EXC_COLOR } from './exceptions.js';
 import * as SH from './item-share-ui.js';
 import { SplitHost } from './split.js';
 
@@ -68,6 +70,8 @@ const TOOLS = [
   { id: 'circle', icon: 'circleMeas', label: tr('מעגל') },
   { sep: true },
   { id: 'link', icon: 'link', label: tr('קישור') },
+  { sep: true },
+  { id: 'exc', icon: 'flag', label: tr('חריג') },
   { sep: true },
   { id: 'region', icon: 'crop', label: tr('אזור') },
 ];
@@ -141,8 +145,8 @@ class Viewer {
 
   // ---------- בנייה ----------
   build() {
-    this.titleEl = h('div', { class: 'v-title', title: this.host ? tr('לחצו כדי להחליף תוכנית בתצוגה הזו') : tr('לחצו לשינוי שם התוכנית') });
-    this.titleEl.addEventListener('click', () => (this.host ? this.host.pickFor(this) : this.renameDialog()));
+    this.titleEl = h('div', { class: 'v-title', title: this.host ? tr('לחצו כדי להחליף תוכנית בתצוגה הזו') : tr('לחצו לשם המלא, לגרסאות ולשינוי שם') });
+    this.titleEl.addEventListener('click', () => (this.host ? this.host.pickFor(this) : A.planTitleDialog(this.planId, { versionId: this.version?.id, onCompare: (vid) => this.openCompare(vid) }).then(() => { this.plan = S.P.plans.get(this.planId) || this.plan; this.updateTitle(); })));
     const btn = (ic, label, fn) => h('button', { class: 'icon-btn', 'aria-label': label, title: label, onclick: fn }, icon(ic));
     this.stage = h('div', { class: 'v-stage' });
     this.layerA = new Layer();
@@ -212,8 +216,10 @@ class Viewer {
     this.exitFs = h('button', { class: 'v-exit-fs', 'aria-label': tr('כיווץ מסך מלא'), onclick: () => this.exitFullscreenMode() }, icon('x', 18), h('span', {}, tr('כיווץ מסך מלא')));
     // במסך מלא: חץ קטן שפותח/סוגר את כלי העריכה והאפשרויות מעל התוכנית
     this.fsToolsBtn = h('button', { class: 'v-fs-tools', 'aria-label': tr('כלי עריכה ואפשרויות'), onclick: () => { this.el.classList.toggle('fs-tools'); this._quietUntil = performance.now() + 250; } }, icon('chevU', 20));
+    // במסך מלא בזמן השוואה: כפתור ייעודי שמציג/מסתיר את פקדי ההשוואה מעל התוכנית
+    this.fsCmpBtn = h('button', { class: 'v-fs-cmp', 'aria-label': tr('פקדי ההשוואה'), title: tr('פקדי ההשוואה'), onclick: () => { this.el.classList.toggle('fs-cmp'); this._quietUntil = performance.now() + 250; requestAnimationFrame(() => this.cmpScrollHint?.()); } }, icon('compare', 18), h('span', {}, tr('השוואה')));
     this.el = h('div', { class: 'viewer' }, this.topbar, this.pickBar, this.mid,
-      this.cmpBar, this.props, this.toolbar, this.exitImm, this.exitFs, this.fsToolsBtn);
+      this.cmpBar, this.props, this.toolbar, this.exitImm, this.exitFs, this.fsToolsBtn, this.fsCmpBtn);
     this.root.append(this.el);
     this.el.classList.toggle('cont', !!this.cont); this.contBtn.classList.toggle('on', !!this.cont);
     this.fsBtn.classList.add('only-single'); this.splitBtn.classList.add('only-single');
@@ -301,6 +307,7 @@ class Viewer {
     else if (o.view || o.x != null) { const v = this.viewOf(o); if (v) this.applyView(v); }
     if (o.query) this.runSearch(o.query, true);
     if (o.cmp) this.openCompare(o.cmp);
+    if (o.sel) this.gotoItemId(o.sel);
     if (o.print) { try { history.replaceState(history.state, '', '#/p/' + this.planId); } catch { /* ignore */ } this.printDialog(); }
   }
   viewOf(o) {
@@ -336,7 +343,14 @@ class Viewer {
     if (o.pick) this.showPickBar();
     if (o.query) this.runSearch(o.query, true);
     if (o.cmp) this.openCompare(o.cmp);
+    if (o.sel) this.gotoItemId(o.sel);
     if (o.print) { try { history.replaceState(history.state, '', '#/p/' + this.planId); } catch { /* ignore */ } this.printDialog(); }
+  }
+
+  // פתיחה ממסך החריגים / מאזהרת מחיקה: קופצים לסימון ובוחרים אותו
+  gotoItemId(id) {
+    const it = [...(this.items?.markups || []), ...(this.items?.measurements || [])].find((x) => x.id === id);
+    if (it) this.measGo(it).catch(() => {});
   }
 
   showFallback(msg) {
@@ -358,7 +372,7 @@ class Viewer {
     const isCur = v && this.plan.currentVersionId === v.id;
     this.titleEl.replaceChildren(
       h('b', { title: this.plan.name }, dn(this.plan.name), h('span', { class: 'ted' }, icon(this.host ? 'swap' : 'edit', 13))),
-      h('small', {}, [v && vs.length > 1 ? `V${v.number} · ${fmtDate(v.date)}` : null, v && !isCur ? tr('גרסה ישנה') : null].filter(Boolean).join(' · ') || S.planPathText(this.plan)));
+      h('small', {}, [v && vs.length > 1 ? `V${S.verNo(v)}/${vs.length} · ${fmtDate(v.date)}` : null, v && !isCur ? tr('גרסה ישנה') : null].filter(Boolean).join(' · ') || S.planPathText(this.plan)));
     this.titleEl.classList.toggle('old', !!(v && !isCur));
   }
   afterVersionsChange() {
@@ -457,7 +471,7 @@ class Viewer {
       && (this.items.measurements.some((i) => i.page === this.pageNum) || this.items.markups.some((i) => i.page === this.pageNum && i.type === 'polyline' && i.showLen))) this.renderItems();
     const { scale, tx, ty, W, H, dpr } = this;
     this.layerA.renderDetail(scale, tx, ty, W, H, dpr);
-    if (this.cmp && (this.cmp.mode === 'changes' || this.cmp.mode === 'sidechanges')) this.renderChanges();
+    if (this.cmp && (this.cmp.mode === 'changes' || this.cmp.mode === 'sidechanges' || this.cmp.mode === 'blink')) this.renderChanges();
     else if (this.cmp) this.layerB.renderDetail(scale, tx, ty, W, H, dpr);
     if (this.cmp) this.renderZoneDetails?.();
     if (this.cont) {
@@ -993,6 +1007,7 @@ class Viewer {
       case 'drag': {
         const d = this.draft; this.draft = null;
         if (d && this.shiftDown && LINE_TOOLS.has(d.type)) d.pts[1] = snap45(d.pts[0], p);
+        if (d && d.exc && dist(d.pts[0], d.pts[1]) * this.scale < 8) { const r = 26 / this.scale, c = d.pts[0]; d.pts = [{ x: c.x - r, y: c.y - r }, { x: c.x + r, y: c.y + r }]; } // הקשה בכלי חריג: ריבוע סביב הנקודה
         if (d && dist(d.pts[0], d.pts[1]) * this.scale >= 8) this.commitNew(d); else this.renderDraft();
         break;
       }
@@ -1111,6 +1126,7 @@ class Viewer {
   setTool(t) {
     if (t !== 'pan' && t !== 'select' && t !== 'region' && t !== 'textsel' && !CS.canMarkPlan(this.planId)) { UI.toast(tr('בתוכנית הזו יש לך הרשאת צפייה בלבד. סימון דורש הרשאת סימון מהמנהל'), { type: 'error' }); return; }
     if (this.cmp && this.cmpNoteMode && ['text', 'eraser', 'measure', 'area', 'path', 'arc', 'circle', 'calibrate', 'link'].includes(t)) { UI.toast(tr('בהשוואה אפשר לצייר חץ / מלבן / עיגול / הדגשה / עט / קו. כדי להשתמש בכלי הזה כבו את "צייר על ההשוואה בלבד"'), { ms: 5000 }); return; }
+    if (t === 'exc' && !canExcEdit()) { UI.toast(canExc() ? tr('יש לך הרשאת צפייה בלבד בחריגים') : tr('אין לך הרשאה לחריגים'), { type: 'error' }); return; }
     if (t === 'link' && !CS.canEditPlanItems(this.planId)) { UI.toast(tr('קישורים בין תוכניות דורשים הרשאת עריכה מלאה'), { type: 'error' }); return; }
     if (MEAS_TOOLS.has(t) && !this.calibs.get(this.pageNum)) { this.needCalibration(t); return; }
     if (this.draft) { this.draft = null; this.renderDraft(); }
@@ -1130,11 +1146,19 @@ class Viewer {
       b.classList.toggle('on', id === this.tool);
       const off = id !== 'pan' && id !== 'select' && id !== 'region' && id !== 'textsel' && (!canMark || (id === 'link' && !canEdit));
       b.disabled = off; b.style.opacity = off ? '0.4' : '';
+      if (id === 'exc' && !canExc()) b.style.display = 'none';
     });
+    this.cmpExcBtn?.classList.toggle('primary', this.tool === 'exc');
     this.stage.dataset.tool = this.tool;
   }
   toolDown(pt, e) {
     const p0 = this.toPage(pt);
+    if (this.tool === 'exc') { // נגיעה בחריג קיים (של התוכנית או של תוכנית ההשוואה) פותחת אותו
+      const hit = this.hitAll(p0).find((x) => x.exc);
+      if (hit) { this.select(hit); this.excOpen(hit); return; }
+      const hb = this.cmpExcHit?.(p0);
+      if (hb) { this.excOpenB(hb); return; }
+    }
     // לחיצה כפולה בכלי ציור: בוחרת סימון קיים מהסוג של הכלי (חץ -> חיצים, קו -> קווים, מרחק -> מדידות מרחק…). לחיצה אחת = סימון חדש
     const rel = REL_TYPES[this.tool], now = performance.now();
     if (rel) {
@@ -1192,7 +1216,7 @@ class Viewer {
         this.gesture = { ...base, type: 'pen', anchor: { x: pt.x, y: pt.y } };
         this.armHold(this.gesture);
         return;
-      default: this.draft = { type: this.tool, pts: [p, p] }; this.gesture = { ...base, type: 'drag' };
+      default: this.draft = { type: this.tool === 'exc' ? 'rect' : this.tool, pts: [p, p], ...(this.tool === 'exc' ? { exc: true } : {}) }; this.gesture = { ...base, type: 'drag' };
     }
   }
 
@@ -1456,6 +1480,7 @@ class Viewer {
       if (type === 'path' && prefs.mseg) it.seg = 1;
     }
     if (type === 'link') { it.color = '#1d4e89'; it.width = 2 / sc; it.fontSize = 14 / sc; }
+    if (d.exc) { it.color = EXC_COLOR; it.width = 2.2 / this.refScale(); it.fontSize = 13 / this.refScale(); it.op = 1; delete it.fill; delete it.fillOp; }
     if (it.layer === 'markups' || it.layer === 'measurements') { // קבוצת הסימונים שבה מסמנים עכשיו
       const g = this.grpActive();
       if (g) it.grp = g;
@@ -1466,6 +1491,7 @@ class Viewer {
   async commitNew(d) {
     if (d.type === 'calibrate') { this.calibrateFromPoints(d.pts); return; }
     if (d.type === 'link') { await this.createLink(d); return; }
+    if (d.exc) { await this.excCreate(d); return; } // חריג (גם בהשוואה – נשמר על הגרסה שנבחרה)
     if (this.cmpNoteActive(d.type)) { this.addCmpNote(d); return; } // סימון על ההשוואה בלבד
     const it = this.newItem(d);
     await this.addItem(it);
@@ -1719,6 +1745,7 @@ class Viewer {
       { label: tr('הגדרות ועדכון (גרסה {0})', APP_VERSION), icon: 'settings', onClick: () => this.openSettings() },
       { label: langButtonLabel(), icon: 'globe', onClick: toggleLang },
       { label: tr('ניהול אחסון'), icon: 'drive', onClick: () => { location.hash = '#/storage'; } },
+      ...(canExc() ? [{ label: tr('חריגים'), icon: 'flag', onClick: () => exceptionsScreen() }] : []),
       { label: tr('גיבוי ושחזור…'), icon: 'archive', onClick: async () => { try { (await import('./backup.js')).backupDialog(); } catch (err) { console.error(err); } } },
       { divider: true },
       { label: tr('חזרה לרשימת התוכניות'), icon: 'back', onClick: () => this.goBack() },
@@ -2270,6 +2297,7 @@ class Viewer {
     UI.menu(anchor, [
       { label: tr('גרסאות'), icon: 'clock', onClick: () => A.versionsDialog(this.planId, { onChange: () => this.afterVersionsChange() }) },
       { label: tr('השוואת תוכניות'), icon: 'compare', onClick: () => this.openCompare() },
+      ...(canExc() ? [{ label: tr('חריגים בתוכנית הזו'), icon: 'flag', onClick: () => exceptionsScreen({ planId: this.planId }) }, { label: tr('כל החריגים (כל התוכניות)'), icon: 'flag', onClick: () => exceptionsScreen() }] : []),
       { label: tr('סובב ב-90°'), icon: 'rotate', onClick: () => this.rotate() },
       { label: tr('בחירת אזור: שמירה כתמונה / הדפסה'), icon: 'crop', onClick: () => this.setTool('region') },
       { label: this.cont ? tr('מצב עמוד בודד') : tr('גלילה רציפה (עמודים ברצף)'), icon: 'scroll', onClick: () => this.setCont(!this.cont) },
@@ -2314,7 +2342,7 @@ class Viewer {
     // הממשק מוסתר מיד (נשאר רק כפתור יציאה), בלי לבקש מסך מלא מהדפדפן
     this._fsT0 = performance.now(); this._quietUntil = this._fsT0 + 450;
     this.el.classList.add('fs');
-    this.el.classList.remove('fs-tools');
+    this.el.classList.remove('fs-tools', 'fs-cmp');
     this.panel?.classList.add('hidden');
     // "אחורה" של אנדרואיד מכווץ את המסך המלא (ולא יוצא מהתוכנית)
     this._fsLayer?.release();
@@ -2325,7 +2353,7 @@ class Viewer {
   exitFullscreenMode() {
     // חוזרים מיד לממשק הרגיל, ורק אחר כך מבקשים מהדפדפן לצאת ממסך מלא, כדי שהלחיצה תרגיש מיידית
     this._fsT0 = performance.now(); this._quietUntil = this._fsT0 + 450;
-    this.el.classList.remove('fs', 'fs-tools');
+    this.el.classList.remove('fs', 'fs-tools', 'fs-cmp');
     const l = this._fsLayer; this._fsLayer = null; l?.release();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   }
@@ -2371,3 +2399,4 @@ installPrint(Viewer, rotOf);
 installGroups(Viewer);
 installTextSel(Viewer);
 installMeasList(Viewer);
+installExc(Viewer);

@@ -61,7 +61,7 @@ function resolveDialog({ changed, renamed }) {
       const cv = S.curVer(c.plan);
       body.append(h('div', { class: 'grant-row' },
         h('div', {}, h('b', {}, c.it.name), h('small', {}, key === 'changed'
-          ? tr('הקיימת: {0} · V{1} · {2} → החדש: {3}', dn(c.plan.name), cv?.number ?? '?', cv ? fmtDate(cv.date) : '', fmtSize(c.file.size))
+          ? tr('הקיימת: {0} · V{1} · {2} → החדש: {3}', dn(c.plan.name), cv ? S.verNo(cv) : '?', cv ? fmtDate(cv.date) : '', fmtSize(c.file.size))
           : tr('כבר קיים בשם: {0}', dn(c.plan.name)))),
         sel));
     });

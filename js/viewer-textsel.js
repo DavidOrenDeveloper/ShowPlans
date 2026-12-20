@@ -141,6 +141,26 @@ export function installTextSel(V) {
       UI.toast(ok ? tr('הטקסט הועתק ({0} תווים)', t.length) : tr('ההעתקה נחסמה בדפדפן. סמנו את הטקסט בתיבה והעתיקו ידנית.'), { type: ok ? undefined : 'error' });
       if (!ok) UI.alertBox(t, { title: tr('הטקסט שנבחר') });
     },
+    // עריכת הטקסט שזוהה (הוספה, מחיקה, ירידת שורה, רווחים, סימנים) – העריכה חלה על ההעתקה/השיתוף, הקובץ לא משתנה
+    async tsEdit() {
+      const s = this.txtSel; if (!s) return;
+      const ta = h('textarea', { rows: Math.min(14, Math.max(4, s.text.split('\n').length + 2)), dir: 'auto', class: 'ts-edit' });
+      ta.value = s.text;
+      const orig = s.orig ?? s.text;
+      const copy = async (mm) => { s.text = ta.value; s.edited = ta.value !== orig; s.orig = orig; await this.tsCopy(); mm.close(true); return false; };
+      const r = await UI.modal({
+        title: tr('עריכת הטקסט שזוהה'),
+        body: h('div', { class: 'form' }, ta, h('p', { class: 'hint' }, tr('אפשר לתקן, להוסיף, למחוק, לרדת שורה (Enter), להוסיף רווחים, מקפים וכל סימן. השינוי חל על ההעתקה בלבד – קובץ התוכנית לא משתנה.'))),
+        buttons: [
+          { text: tr('ביטול'), value: null },
+          { text: tr('חזור לטקסט המקורי'), onClick: () => { ta.value = orig; ta.focus(); return false; } },
+          { text: tr('שמור'), value: 'save' },
+          { text: tr('העתק'), kind: 'primary', icon: 'copy', onClick: copy },
+        ],
+      });
+      if (r === 'save') { s.orig = orig; s.text = ta.value; s.edited = ta.value !== orig; }
+      this.renderProps?.();
+    },
     // שורת המאפיינים כשהכלי פעיל
     tsPropsRow() {
       const s = this.txtSel;
@@ -148,7 +168,8 @@ export function installTextSel(V) {
       const one = s.text.replace(/\n/g, ' ⏎ ');
       return [
         h('button', { class: 'btn sm primary', onclick: () => this.tsCopy() }, icon('copy', 16), tr('העתק')),
-        h('span', { class: 'ts-prev', dir: 'auto', title: s.text }, one.length > 70 ? one.slice(0, 70) + '…' : one),
+        h('button', { class: 'btn sm', title: tr('עריכת הטקסט שזוהה לפני העתקה'), onclick: () => this.tsEdit() }, icon('edit', 16), tr('ערוך')),
+        h('span', { class: 'ts-prev', dir: 'auto', title: s.text, role: 'button', onclick: () => this.tsEdit() }, (s.edited ? '✎ ' : '') + (one.length > 70 ? one.slice(0, 70) + '…' : one)),
         h('button', { class: 'btn sm', onclick: () => this.runSearch(s.text.split('\n')[0].slice(0, 80)) }, icon('search', 16), tr('חפש בתוכנית')),
         h('button', { class: 'btn sm', onclick: () => this.tsClear() }, icon('x', 16), tr('נקה בחירה')),
       ];

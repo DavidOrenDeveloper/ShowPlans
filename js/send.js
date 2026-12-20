@@ -1,0 +1,53 @@
+// שליחת קבצים: מייל (Outlook / Gmail / אפליקציית הדואר), וואטסאפ, שיתוף כללי, הורדה.
+// בדפדפן אי אפשר לפתוח את Outlook עם קובץ מצורף ישירות. הדרך האמינה היא תפריט השיתוף של המערכת (טלפון ו-Windows),
+// שבו בוחרים Outlook / וואטסאפ והקבצים כבר מצורפים. כשאין שיתוף קבצים: הקבצים יורדים ונפתח חלון מייל/וואטסאפ עם הנושא והטקסט.
+import { t as tr } from './i18n.js';
+import * as UI from './ui.js';
+import { h, icon, downloadBlob } from './util.js';
+
+export const canShareFiles = (files) => { try { return !!(navigator.canShare && navigator.canShare({ files })); } catch { return false; } };
+
+async function share(files, subject, text) {
+  try { await navigator.share({ files, title: subject, text: text || subject }); return 'ok'; }
+  catch (e) { return e && e.name === 'AbortError' ? 'abort' : 'fail'; }
+}
+function dl(files) { files.forEach((f, i) => setTimeout(() => downloadBlob(f, f.name), i * 350)); }
+
+// חלון שליחה. files: מערך File. אפשר לתת פונקציה שמכינה את הקבצים (נקראת אחרי הלחיצה, ואז השיתוף נפתח בלחיצה נוספת)
+export async function sendDialog(files, { subject = '', text = '', title = tr('שליחה') } = {}) {
+  files = files.filter(Boolean);
+  if (!files.length) return;
+  const can = canShareFiles(files);
+  const subj = h('input', { type: 'text', value: subject, placeholder: tr('נושא') });
+  const body = h('textarea', { rows: 3, value: text, placeholder: tr('טקסט ההודעה (לא חובה)') });
+  const list = h('ul', { class: 'send-files' }, ...files.map((f) => h('li', { dir: 'auto' }, icon('file', 14), ' ', f.name, h('small', {}, ` (${Math.max(1, Math.round(f.size / 1024))} KB)`))));
+  let m;
+  const go = async (ch) => {
+    const s = subj.value.trim(), t = body.value.trim();
+    if (ch === 'download') { dl(files); UI.toast(tr('הקבצים ירדו למכשיר')); m.close(); return; }
+    if (can && ch !== 'mailto') {
+      const r = await share(files, s, t);
+      if (r === 'ok' || r === 'abort') { if (r === 'ok') m.close(); return; }
+    }
+    // אין שיתוף קבצים (למשל דפדפן במחשב בלי תמיכה): מורידים ופותחים מייל / וואטסאפ עם הטקסט
+    dl(files);
+    if (ch === 'wa') window.open('https://wa.me/?text=' + encodeURIComponent([s, t].filter(Boolean).join('\n')), '_blank');
+    else location.href = 'mailto:?subject=' + encodeURIComponent(s) + '&body=' + encodeURIComponent(t);
+    UI.alertBox(ch === 'wa' ? tr('הקבצים ירדו לתיקיית ההורדות ונפתח וואטסאפ. צרפו את הקבצים מתיקיית ההורדות.') : tr('הקבצים ירדו לתיקיית ההורדות ונפתחה הודעת מייל חדשה עם הנושא והטקסט. גררו את הקבצים מתיקיית ההורדות להודעה.'), { title: tr('שליחה') });
+    m.close();
+  };
+  const bt = (ic, label, sub, ch, cls = '') => h('button', { class: 'btn block send-btn ' + cls, onclick: () => go(ch) }, icon(ic, 20), h('span', {}, h('b', {}, label), sub ? h('small', {}, sub) : null));
+  const content = h('div', { class: 'stack send-box' },
+    list,
+    h('label', {}, tr('נושא')), subj,
+    h('label', {}, tr('טקסט')), body,
+    h('div', { class: 'send-grid' },
+      bt('mail', tr('מייל (Outlook / Gmail)'), can ? tr('בתפריט שנפתח בחרו Outlook – הקבצים כבר מצורפים') : tr('הקבצים יורדו ותיפתח הודעה חדשה'), 'mail', 'primary'),
+      bt('chat', tr('וואטסאפ'), can ? tr('בתפריט שנפתח בחרו WhatsApp') : tr('הקבצים יורדו וייפתח וואטסאפ'), 'wa', 'wa'),
+      can ? bt('share', tr('שיתוף לאפליקציה אחרת…'), '', 'share') : null,
+      bt('download', tr('הורד למכשיר'), '', 'download'),
+      can ? h('button', { class: 'btn sm link-btn', onclick: () => go('mailto') }, tr('פתח הודעת מייל ריקה עם הנושא (הקבצים יורדו)')) : null),
+    !can ? h('p', { class: 'hint' }, tr('הדפדפן הזה לא תומך בצירוף קבצים אוטומטי. בטלפון ובמחשב Windows (Chrome / Edge) הקבצים מצורפים אוטומטית.')) : null);
+  m = UI.openModal({ title, body: content, wide: true, buttons: [{ text: tr('סגור'), value: null }] });
+  return m.promise;
+}

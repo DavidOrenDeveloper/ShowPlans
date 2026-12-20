@@ -62,6 +62,7 @@ export function installZones(V) {
       if (merge && last && last.k === 'al' && last.b.t === b.t && now - (last._t || 0) < 900) { last.a = a; last._t = now; } else c.hist.push({ k: 'al', b, a, _t: now });
       c.redo = []; c.alN = (c.alN || 0) + 1;
       this.updateUndo(); this.cmpUndoUI?.();
+      this.drawCmpExc?.();
     },
     // מבצע פעולה שמשנה יישור ושומר אותה בהיסטוריה (ביטול/שחזור)
     alDo(fn, merge = false) { this.alBegin(); try { return fn(); } finally { this.alEnd(merge); } },
@@ -102,9 +103,9 @@ export function installZones(V) {
       const showB = !(mode === 'changes' || mode === 'blink') || preview;
       const op = preview ? 1 : (mode === 'overlay' || mode === 'diff' ? c.opacity : 1);
       const st = this.cmpSet;
-      this.layerA.setCssTint(diff ? st.colA : null);
+      this.layerA.setCssTint(diff ? this.cmpCol('A') : null);
       const sty = (L, on) => {
-        L.setCssTint(diff ? st.colB : null);
+        L.setCssTint(diff ? this.cmpCol('B') : null);
         const e = L.el.style;
         e.display = on ? '' : 'none'; e.isolation = 'isolate';
         e.mixBlendMode = diff ? 'multiply' : 'normal'; e.opacity = op;

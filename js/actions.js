@@ -5,6 +5,7 @@ import { t as tr } from './i18n.js';
 import { dn } from './names.js';
 import * as S from './store.js';
 import * as UI from './ui.js';
+import * as db from './db.js';
 import { h, icon, fmtSize, fmtDate, safeName, downloadBlob, todayISO } from './util.js';
 
 export function nav(hash) { location.hash = hash; }
@@ -110,6 +111,29 @@ export async function renamePlanDialog(id) {
   if (v) await S.renamePlan(id, v);
 }
 
+// לחיצה על שם התוכנית בצפייה: השם המלא, המיקום וכל הגרסאות (פתיחה / השוואה), ושינוי שם
+export async function planTitleDialog(planId, { versionId, onCompare } = {}) {
+  const p = S.P.plans.get(planId); if (!p) return;
+  const vs = [...S.versionsOf(planId)].sort((a, b) => S.verNo(b) - S.verNo(a));
+  let m;
+  const rows = vs.map((v) => h('div', { class: 'ver-row' + (v.id === p.currentVersionId ? ' cur' : '') },
+    h('div', { class: 'ver-main' },
+      h('b', {}, `V${S.verNo(v)} – ${fmtDate(v.date)}`, v.id === p.currentVersionId ? h('span', { class: 'chip' }, tr('נוכחית')) : null, v.id === versionId ? h('span', { class: 'chip open' }, tr('פתוחה עכשיו')) : null),
+      v.note ? h('div', { class: 'ver-note' }, v.note) : null,
+      h('small', { dir: 'auto' }, v.fileName || '')),
+    h('div', { class: 'ver-actions' },
+      v.id !== versionId ? h('button', { class: 'btn sm', onclick: () => { m.close(); nav(`#/p/${planId}?v=${v.id}`); } }, tr('פתח')) : null,
+      v.id !== versionId && onCompare ? h('button', { class: 'btn sm', onclick: () => { m.close(); onCompare(v.id); } }, icon('compare', 16), tr('השווה')) : null)));
+  const body = h('div', { class: 'stack' },
+    h('div', { class: 'full-name', dir: 'auto' }, dn(p.name)),
+    dn(p.name) !== p.name ? h('small', { class: 'hint', dir: 'auto' }, p.name) : null,
+    h('small', { class: 'hint' }, S.planPathText(p)),
+    vs.length ? h('b', {}, tr('גרסאות ({0}) – V1 היא הישנה ביותר', vs.length)) : null,
+    h('div', { class: 'ver-list' }, ...rows));
+  m = UI.openModal({ title: tr('פרטי התוכנית'), body, wide: true, buttons: [{ text: tr('סגור'), value: false }, ...(canEditPlan(planId) || S.hooks.personal() ? [{ text: tr('שנה שם'), icon: 'edit', value: 'rename' }] : [])] });
+  if ((await m.promise) === 'rename') await renamePlanDialog(planId);
+}
+
 export async function moveDialog(sel, startId) {
   const exclude = new Set();
   for (const fid of sel.folders) { exclude.add(fid); S.descend(fid).folders.forEach((x) => exclude.add(x)); }
@@ -147,11 +171,59 @@ export async function deleteDialog(sel) {
   } else {
     msg = tr('למחוק {0} תיקיות ו-{1} תוכניות? בסך הכל יימחקו {2} תוכניות ו-{3} תיקיות (כולל תוכן).', sel.folders.length, sel.plans.length, c.plans, c.folders);
   }
-  const ok = await UI.confirmBox(msg + tr('\nהפעולה אינה הפיכה. מומלץ לגבות לפני מחיקה גדולה.'), { title: tr('אישור מחיקה'), okText: tr('מחק'), danger: true });
+  const marks = await marksIn(sel);
+  let ok;
+  if (marks.length) {
+    // יש סימונים / מדידות / חריגים בתוכניות שנמחקות (גם של עובדים): אזהרה עם צפייה בלחיצה אחת
+    const S2 = await import('./item-share-ui.js'); await S2.getPeople().catch(() => {});
+    const by = new Map(); marks.forEach((x) => by.set(x.ownerId || '', (by.get(x.ownerId || '') || 0) + 1));
+    const who = [...by.entries()].map(([o, n]) => `${o ? S2.nameOf(o) : tr('אני')}: ${n}`).join(' · ');
+    const nExc = marks.filter((x) => x.exc).length;
+    ok = await UI.modal({
+      title: tr('אישור מחיקה'),
+      body: h('div', { class: 'stack' }, h('p', { class: 'msg' }, msg),
+        h('div', { class: 'warn del-warn' }, icon('alert', 18), h('div', {},
+          h('b', {}, tr('שימו לב: בתוכניות האלה יש {0} סימונים ומדידות', marks.length) + (nExc ? tr(' (מתוכם {0} חריגים)', nExc) : '')),
+          h('div', {}, who))),
+        h('p', { class: 'hint' }, tr('הפעולה אינה הפיכה. מומלץ לגבות לפני מחיקה גדולה.'))),
+      buttons: [{ text: tr('ביטול'), value: false }, { text: tr('הצג את הסימונים'), icon: 'eye', keepOpen: true, onClick: (mm) => { marksDialog(marks, S2.nameOf, mm); return false; } }, { text: tr('מחק בכל זאת'), kind: 'danger', value: true }],
+    });
+  } else ok = await UI.confirmBox(msg + tr('\nהפעולה אינה הפיכה. מומלץ לגבות לפני מחיקה גדולה.'), { title: tr('אישור מחיקה'), okText: tr('מחק'), danger: true });
   if (!ok) return false;
   await S.deleteItems(sel);
   UI.toast(tr('נמחק'));
   return true;
+}
+
+// כל הסימונים והמדידות (של כולם) בתוכניות / בתיקיות שנבחרו
+async function marksIn(sel) {
+  const plans = new Set(sel.plans);
+  for (const fid of sel.folders) S.descend(fid).plans.forEach((p) => plans.add(p));
+  const out = [];
+  for (const pid of plans) for (const v of S.versionsOf(pid)) {
+    for (const st of ['markups', 'measurements']) {
+      let list = []; try { list = await db.byIndex(st, 'versionId', v.id); } catch { /* ignore */ }
+      list.forEach((it) => { if (!it.deleted) out.push({ ...it, _st: st, planId: pid }); });
+    }
+  }
+  return out;
+}
+const TYPE_NAMES = () => ({ pen: tr('עט'), line: tr('קו'), polyline: tr('קו נקודות'), arrow: tr('חץ'), rect: tr('מלבן'), ellipse: tr('עיגול'), text: tr('טקסט'), highlight: tr('הדגשה'), measure: tr('מרחק'), area: tr('שטח'), path: tr('מסלול'), circle: tr('מעגל') });
+function marksDialog(marks, nameOf, parent) {
+  const TN = TYPE_NAMES();
+  const groups = new Map();
+  for (const it of marks) { const k = it.versionId + '|' + it.page + '|' + (it.ownerId || ''); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(it); }
+  let m;
+  const rows = [...groups.values()].map((g) => {
+    const it = g[0], p = S.P.plans.get(it.planId), v = S.P.versions.get(it.versionId);
+    const kinds = {}; g.forEach((x) => { const n = x.exc ? tr('חריג') : TN[x.type] || x.type; kinds[n] = (kinds[n] || 0) + 1; });
+    return h('div', { class: 'ver-row' },
+      h('div', { class: 'ver-main' },
+        h('b', { dir: 'auto' }, dn(p?.name || ''), v ? ` · V${S.verNo(v)}` : '', ' · ', tr('עמוד {0}', it.page)),
+        h('small', {}, (it.ownerId ? nameOf(it.ownerId) : tr('אני')) + ' · ' + Object.entries(kinds).map(([k, n]) => `${k} ×${n}`).join(', '))),
+      h('div', { class: 'ver-actions' }, h('button', { class: 'btn sm', onclick: () => { m.close(); parent?.close(false); UI.toast(tr('התוכנית לא נמחקה')); nav(`#/p/${it.planId}?v=${it.versionId}&page=${it.page}&sel=${it.id}`); } }, icon('eye', 16), tr('הצג'))));
+  });
+  m = UI.openModal({ title: tr('סימונים בתוכניות שנבחרו ({0})', marks.length), body: h('div', { class: 'ver-list' }, ...rows), wide: true, buttons: [{ text: tr('חזרה'), value: true }] });
 }
 
 export async function planInfoDialog(planId) {
@@ -201,7 +273,7 @@ export async function editVersionDialog(versionId) {
   const date = h('input', { type: 'date', value: v.date || todayISO() });
   const note = h('input', { type: 'text', value: v.note || '', placeholder: tr('לדוגמה: תיקוני יועץ חשמל') });
   const r = await UI.modal({
-    title: tr('עריכת גרסה V{0}', v.number),
+    title: tr('עריכת גרסה V{0}', S.verNo(v)),
     body: h('div', { class: 'form' }, h('label', {}, tr('תאריך הגרסה')), date, h('label', {}, tr('הערה לגרסה')), note),
     buttons: [{ text: tr('ביטול'), value: false }, { text: tr('שמור'), kind: 'primary', value: true }],
   });
@@ -224,19 +296,24 @@ export async function versionsDialog(planId, { onChange } = {}) {
       const isCur = plan.currentVersionId === v.id;
       list.append(h('div', { class: 'ver-row' + (isCur ? ' cur' : '') },
         h('div', { class: 'ver-main' },
-          h('b', {}, `V${v.number} – ${fmtDate(v.date)}`, isCur ? h('span', { class: 'chip' }, tr('נוכחית')) : null),
+          h('b', {}, `V${S.verNo(v)} – ${fmtDate(v.date)}`, isCur ? h('span', { class: 'chip' }, tr('נוכחית')) : null),
           v.note ? h('div', { class: 'ver-note' }, v.note) : null,
           h('small', {}, tr('{0} עמ׳ · {1}', v.pageCount || '?', fmtSize(v.size)))),
         h('div', { class: 'ver-actions' },
           h('button', { class: 'btn sm', onclick: () => { m.close(); nav(`#/p/${planId}?v=${v.id}`); } }, tr('פתח')),
           !isCur && canEdit() ? h('button', { class: 'btn sm', onclick: async () => { await S.setCurrentVersion(planId, v.id); render(); onChange?.(); } }, tr('הפוך לנוכחית')) : null,
           !isCur ? h('button', { class: 'btn sm', onclick: () => { m.close(); nav(`#/p/${planId}?v=${plan.currentVersionId}&cmp=${v.id}`); } }, tr('השווה לנוכחית')) : null,
-          h('button', { class: 'btn sm', onclick: () => downloadVersion(v.id, `${plan.name}_V${v.number}`) }, tr('הורד')),
+          isCur && vs.length > 1 ? h('button', {
+            class: 'btn sm', onclick: (e) => UI.menu(e.currentTarget, vs.filter((x) => x.id !== v.id).map((x) => ({
+              label: `V${S.verNo(x)} – ${fmtDate(x.date)}${x.note ? ' · ' + x.note : ''}`, icon: 'compare', onClick: () => { m.close(); nav(`#/p/${planId}?v=${v.id}&cmp=${x.id}`); },
+            }))),
+          }, icon('compare', 16), tr('השווה ל…')) : null,
+          h('button', { class: 'btn sm', onclick: () => downloadVersion(v.id, `${plan.name}_V${S.verNo(v)}`) }, tr('הורד')),
           !canEdit() ? null : h('button', { class: 'btn sm', onclick: async () => { if (await editVersionDialog(v.id)) { render(); onChange?.(); } } }, icon('edit', 16), tr('ערוך תאריך/הערה')),
           !canEdit() ? null : h('button', {
             class: 'btn sm danger', onclick: async () => {
               const only = S.versionsOf(planId).length === 1;
-              const ok = await UI.confirmBox(only ? tr('זו הגרסה היחידה – מחיקתה תמחק את כל התוכנית. להמשיך?') : tr('למחוק את גרסה V{0} ({1})? הסימונים והמדידות של הגרסה יימחקו.', v.number, fmtDate(v.date)), { danger: true, okText: tr('מחק'), title: tr('מחיקת גרסה') });
+              const ok = await UI.confirmBox(only ? tr('זו הגרסה היחידה – מחיקתה תמחק את כל התוכנית. להמשיך?') : tr('למחוק את גרסה V{0} ({1})? הסימונים והמדידות של הגרסה יימחקו.', S.verNo(v), fmtDate(v.date)), { danger: true, okText: tr('מחק'), title: tr('מחיקת גרסה') });
               if (!ok) return;
               await S.deleteVersion(v.id);
               if (only) { m.close(); nav('#/f/' + (plan.folderId || '')); } else render();

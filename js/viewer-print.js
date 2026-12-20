@@ -9,7 +9,9 @@ import { buildVectorPdf } from './pdf-vector.js';
 import { svg, drawItem } from './markup.js';
 import { prefs } from './prefs.js';
 import { renderChangesCanvas } from './diffview.js';
+import * as S from './store.js';
 import { isInstalled } from './pwa.js';
+import { sendDialog } from './send.js';
 
 const TOUCH = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
 export const MAX_PX = TOUCH ? 12e6 : 24e6, MAX_SIDE = TOUCH ? 8192 : 14000;
@@ -19,7 +21,7 @@ const loadPrintPrefs = () => { try { return { ...DEFAULT_PRINT, ...JSON.parse(lo
 const savePrintPrefs = (v) => { try { localStorage.setItem(PP_KEY, JSON.stringify(v)); } catch { /* ignore */ } };
 
 // קובץ PDF מכמה תמונות JPEG (עמוד לכל תמונה, בגודל עמוד לפי נקודות)
-function jpegsToPdf(pages) {
+export function jpegsToPdf(pages) {
   const enc = new TextEncoder();
   const parts = [], offsets = [];
   let off = 0;
@@ -120,7 +122,7 @@ export function installPrint(V) {
       });
       const side = layout === 'side';
       const zones = this.zonesForDiff((L) => ({ page: L.page, rot: L.rot, k: k * L.s, ox: (L.dx - rect.x0) * k, oy: (L.dy - rect.y0) * k }), (x, y) => [(x - rect.x0) * k, (y - rect.y0) * k]);
-      const res = await renderChangesCanvas({ A, B: Bm, zones, w: W, h: H, emphasis: this.cmpSet.emph, tol: px.tol, gap: px.gap, colA: this.cmpSet.colA, colB: this.cmpSet.colB, colS: this.cmpSet.colS, edits, side });
+      const res = await renderChangesCanvas({ A, B: Bm, zones, w: W, h: H, emphasis: this.cmpSet.emph, tol: px.tol, gap: px.gap, colA: this.cmpCol('A'), colB: this.cmpCol('B'), colS: this.cmpSet.colS, edits, side });
       if (!res) throw new Error(tr('היצירה בוטלה'));
       if (markups || (c.notes && c.notes.length)) { // סימוני התוכנית (אם נבחר) + הסימונים שלי על ההשוואה
         const ctxs = side ? [res.left.getContext('2d')] : [res.getContext('2d')];
@@ -128,19 +130,20 @@ export function installPrint(V) {
       }
       // כותרת: שמות התוכניות והצבעים
       const fs = Math.max(12, Math.round(Math.min(W * 0.022, 38))), head = Math.round(fs * 2.2);
-      const labelA = `${tr('פתוחה')}: ${this.plan?.name || ''} V${this.version?.number ?? ''}`;
-      const labelB = `${tr('להשוואה')}: ${c.label || ''}`;
+      const ageA = c.rev ? tr('חדשה') : tr('ישנה'), ageB = c.rev ? tr('ישנה') : tr('חדשה');
+      const labelA = `${ageA} (${tr('פתוחה')}): ${this.plan?.name || ''} V${this.version ? S.verNo(this.version) : ''}`;
+      const labelB = `${ageB} (${tr('להשוואה')}): ${c.label || ''}`;
       const outW = side ? W * 2 + Math.round(fs) : W;
       const out = mkCanvas(outW, H + head), x = out.getContext('2d');
       x.fillStyle = '#fff'; x.fillRect(0, 0, outW, H + head);
       if (side) { x.drawImage(res.left, 0, head); x.drawImage(res.right, W + Math.round(fs), head); x.fillStyle = '#888'; x.fillRect(W, head, Math.round(fs), H); } else x.drawImage(res, 0, head);
       x.font = `600 ${fs}px system-ui, Arial, sans-serif`; x.textBaseline = 'middle';
       const sw = fs * 1.1;
-      x.fillStyle = this.cmpSet.colA; x.fillRect(Math.round(fs * 0.5), (head - sw) / 2, sw, sw);
+      x.fillStyle = this.cmpCol('A'); x.fillRect(Math.round(fs * 0.5), (head - sw) / 2, sw, sw);
       x.fillStyle = '#111'; x.direction = 'ltr'; x.textAlign = 'left';
       x.fillText(labelA + (side ? '' : '  =  ' + tr('קיים רק בפתוחה')), Math.round(fs * 0.5 + sw + fs * 0.4), head / 2, outW / 2 - fs * 2);
       const bx = side ? W + Math.round(fs) : outW / 2;
-      x.fillStyle = this.cmpSet.colB; x.fillRect(bx + Math.round(fs * 0.5), (head - sw) / 2, sw, sw);
+      x.fillStyle = this.cmpCol('B'); x.fillRect(bx + Math.round(fs * 0.5), (head - sw) / 2, sw, sw);
       x.fillStyle = '#111';
       x.fillText(labelB + (side ? '' : '  =  ' + tr('קיים רק בהשוואה')), bx + Math.round(fs * 0.5 + sw + fs * 0.4), head / 2, outW / 2 - fs * 2);
       return { canvas: out, W: outW, H: H + head, wPt: (rect.x1 - rect.x0) * (outW / W), hPt: (rect.y1 - rect.y0) * ((H + head) / H) };
@@ -358,6 +361,7 @@ export function installPrint(V) {
         buttons: [
           { text: bi('ביטול', 'Cancel'), value: null },
           { text: bi('שמור / שתף PDF', 'Save / Share PDF'), icon: TOUCH ? 'share' : 'download', value: 'pdf' },
+          { text: bi('שלח (מייל / וואטסאפ)', 'Send (email / WhatsApp)'), icon: 'send', value: 'send' },
           { text: bi('הדפס', 'Print'), kind: 'primary', icon: 'print', value: 'print', onClick: () => { if (!TOUCH && quality.value === 'vector' && !isInstalled()) { try { pre = window.open('about:blank', '_blank'); } catch { pre = null; } } } },
         ],
       });
@@ -398,9 +402,10 @@ export function installPrint(V) {
           }
         }
         pb.close();
-        if (r === 'pdf') {
+        if (r === 'pdf' || r === 'send') {
           if (!blob) { const pages = []; for (const c of comps) pages.push({ jpeg: new Uint8Array(await c.blob.arrayBuffer()), W: c.W, H: c.H, wPt: c.pw, hPt: c.ph }); blob = jpegsToPdf(pages); }
-          await this.deliverPdf(blob, name, handle);
+          if (r === 'send') await sendDialog([new File([blob], name, { type: 'application/pdf' })], { subject: name.replace(/\.pdf$/i, ''), title: tr('שליחת התוכנית') });
+          else await this.deliverPdf(blob, name, handle);
         } else if (blob) {
           if (TOUCH) { UI.toast(tr('ה-PDF מוכן. בתפריט השיתוף בחרו "הדפס" כדי להדפיס בלי לאבד חדות'), { ms: 6000 }); await this.deliverPdf(blob, name, null); } else this.openPdfTab(blob, name, pre);
         } else { pre?.close(); this.sendToPrinter(comps, name.replace(/\.pdf$/, '')); }

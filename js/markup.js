@@ -319,6 +319,22 @@ function label(text, x, y, fs, { anchor = 'middle', fill = '#111', rtl = false }
   return t;
 }
 
+// חריג (exceptions.js): צבע התווית לפי הסטטוס
+const EXC_ST = { open: '#e65100', sent: '#1565c0', approved: '#2e7d32', rejected: '#c62828', done: '#6a1b9a' };
+function drawExc(g, it, r, w) {
+  const col = it.color || '#d50000', e = it.exc || {};
+  g.append(svg('rect', { x: r.x0, y: r.y0, width: r.x1 - r.x0, height: r.y1 - r.y0, fill: col, 'fill-opacity': 0.07, stroke: col, 'stroke-width': w, 'stroke-dasharray': `${w * 4} ${w * 2.2}`, 'stroke-linejoin': 'round' }));
+  const fs = it.fontSize || w * 6;
+  const t0 = String(e.title || '').trim();
+  const txt = '#' + (e.no || '?') + (t0 ? ' ' + (t0.length > 30 ? t0.slice(0, 30) + '…' : t0) : '');
+  const tw = fs * 0.58 * txt.length + fs * 0.8, th = fs * 1.45;
+  const y = r.y0 - th - w * 0.5 < 0 ? r.y1 + w * 0.5 : r.y0 - th - w * 0.5;
+  g.append(svg('rect', { x: r.x0 - w * 0.5, y, width: tw, height: th, rx: fs * 0.25, fill: EXC_ST[e.status] || EXC_ST.open, opacity: 0.95 }));
+  const t = svg('text', { x: r.x0 - w * 0.5 + fs * 0.4, y: y + th * 0.72, 'font-size': fs, fill: '#fff', 'font-weight': 700, 'font-family': 'system-ui, Arial, sans-serif', direction: 'ltr', 'unicode-bidi': 'plaintext' });
+  t.textContent = txt;
+  g.append(t);
+}
+
 // cx: { cal, unit, planName(target) }
 // שדות עיצוב (כולם אופציונליים, כדי לשמור תאימות לפריטים ישנים):
 //   color – צבע קו (או 'none' ללא קו) · width – עובי · op – שקיפות קו/טקסט (0..1)
@@ -350,6 +366,7 @@ export function drawItem(it, cx) {
     }
     case 'rect': {
       const r = bbox([a, b]);
+      if (it.exc) { drawExc(g, it, r, w); break; } // חריג: מלבן מקווקו + תווית עם מספר וכותרת
       g.append(svg('rect', { x: r.x0, y: r.y0, width: r.x1 - r.x0, height: r.y1 - r.y0, ...stroke, ...fillAttrs }));
       break;
     }
@@ -525,7 +542,7 @@ export function hitItem(it, p, tol) {
     }
     case 'rect': {
       const r = bbox(q);
-      if (filled && p.x >= r.x0 && p.x <= r.x1 && p.y >= r.y0 && p.y <= r.y1) return true;
+      if ((filled || it.exc) && p.x >= r.x0 && p.x <= r.x1 && p.y >= r.y0 && p.y <= r.y1) return true;
       const c = corners(q);
       for (let i = 0; i < 4; i++) if (distSeg(p, c[i], c[(i + 1) % 4]) <= tol + w) return true;
       return false;

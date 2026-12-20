@@ -580,6 +580,7 @@ export function installStyle(V) {
       const { sel, kind, type } = this.styleCtx();
       if (sel && !this.canEditItem(sel)) {
         const lvl = CS_ACCESS(this, sel);
+        if (sel.exc) row.push(...this.excPropsRow(sel));
         row.push(h('small', { class: 'hint-inline' }, tr('סימון של {0} · {1}', SH_NAME(sel.ownerId), lvl === 'view' ? tr('צפייה בלבד') : tr('ללא הרשאת עריכה'))));
         p.classList.add('has'); p.append(...row);
         if (this.stylePanel) { this.stylePanel.remove(); this.stylePanel = null; }
@@ -591,6 +592,8 @@ export function installStyle(V) {
         if (this.stylePanel) { this.stylePanel.remove(); this.stylePanel = null; }
         return;
       }
+      if (t === 'exc' && !sel) { row.push(...this.excPropsRow(null)); p.classList.add('has'); p.append(...row); if (this.stylePanel) { this.stylePanel.remove(); this.stylePanel = null; } return; }
+      if (sel && sel.exc) row.push(...this.excPropsRow(sel));
       { const gc = this.grpChip(sel, t); if (gc) row.push(gc); } // קבוצת הסימונים
       if (MEAS_TOOLS.has(t) || (sel && isMeas(sel.type))) row.push(h('button', { class: 'btn sm', title: tr('כל המדידות בתוכנית, ממוספרות, עם סיכום'), onclick: () => this.openPanel('meas') }, icon('list', 16), tr('רשימת מדידות')));
       if (kind) {

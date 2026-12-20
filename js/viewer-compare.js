@@ -14,7 +14,7 @@ import { autoAlign } from './autoalign.js';
 const CHANGE_MODES = new Set(['changes', 'sidechanges', 'blink']);
 const NOTE_TOOLS = new Set(['pen', 'line', 'polyline', 'arrow', 'rect', 'ellipse', 'highlight']);
 const MM = 72 / 25.4; // נקודות עמוד למ״מ
-const cmpDefaults = () => ({ emph: 0.6, shift: prefs.cmpShift ?? 0.4, thick: prefs.cmpThick ?? 0.3, gap: prefs.cmpGap ?? 0, minSz: prefs.cmpMinSz ?? 0.6, localMm: prefs.cmpLocalMm ?? 0, clip: prefs.cmpClip ?? true, edgeMm: prefs.cmpEdgeMm ?? 0, blinkMs: prefs.cmpBlinkMs ?? 700, colA: prefs.cmpA || '#1e63ff', colB: prefs.cmpB || '#e53935', colS: prefs.cmpS || '#000000' });
+const cmpDefaults = () => ({ emph: 0.6, shift: prefs.cmpShift ?? 0.4, thick: prefs.cmpThick ?? 0.3, gap: prefs.cmpGap ?? 0, minSz: prefs.cmpMinSz ?? 0.6, localMm: prefs.cmpLocalMm ?? 0, clip: prefs.cmpClip ?? true, edgeMm: prefs.cmpEdgeMm ?? 0, blinkMs: prefs.cmpBlinkMs ?? 700, blinkMsB: prefs.cmpBlinkMsB ?? prefs.cmpBlinkMs ?? 700, colA: prefs.cmpA || '#1e63ff', colB: prefs.cmpB || '#e53935', colS: prefs.cmpS || '#000000' });
 
 export function installCompare(V) {
   Object.assign(V.prototype, {
@@ -28,12 +28,12 @@ export function installCompare(V) {
       plans.forEach((p) => planSel.append(h('option', { value: p.id }, p.id === this.planId ? tr('{0} (התוכנית הזו)', dn(p.name)) : `${dn(p.name)} — ${S.planPathText(p)}`)));
       const fillVers = (sel) => {
         verSel.textContent = '';
-        S.versionsOf(planSel.value).forEach((v) => verSel.append(h('option', { value: v.id }, `V${v.number} – ${fmtDate(v.date)}${v.id === this.version.id ? tr(' (הפתוחה)') : ''}${S.P.plans.get(v.planId)?.currentVersionId === v.id ? tr(' · נוכחית') : ''}`)));
+        S.versionsOf(planSel.value).forEach((v) => verSel.append(h('option', { value: v.id }, `V${S.verNo(v)} – ${fmtDate(v.date)}${v.id === this.version.id ? tr(' (הפתוחה)') : ''}${S.P.plans.get(v.planId)?.currentVersionId === v.id ? tr(' · נוכחית') : ''}`)));
         if (sel) verSel.value = sel;
       };
       const setVersion = (vid) => { const v = S.P.versions.get(vid); if (!v) return; planSel.value = v.planId; fillVers(vid); };
       planSel.value = this.planId; fillVers();
-      const other = S.versionsOf(this.planId).find((v) => v.id !== this.version.id);
+      const other = this.defaultCmpVersion();
       if (other) verSel.value = other.id;
       planSel.onchange = () => fillVers();
       const pageIn = h('input', { type: 'number', min: 1, value: this.pageNum, inputMode: 'numeric', class: 'num' });
@@ -64,22 +64,32 @@ export function installCompare(V) {
         slider('localMm', tr('יישור מקומי אוטומטי'), 10, 0.5, tr(' מ״מ'), tr('מזיז אוטומטית חלקים קטנים של ההשוואה כדי לפצות על הבדלי גודל קלים, ולכן הדגשת השינויים לא תהיה בדיוק לפי היישור הידני שלכם. 0 = כבוי (מומלץ כשמיישרים ידנית או באזורים)')),
         slider('edgeMm', tr('התעלמות משולי הדף'), 40, 1, tr(' מ״מ'), tr('לא מסמנים שינויים בפס הצר סביב קצה הדף (מסגרת, סרגל קואורדינטות, כותרת). 0 = כבוי')),
         slider('minSz', tr('התעלמות משינויים קטנים'), 5, 0.1, tr(' מ״מ'), tr('שינוי קצר מהאורך הזה (כתמים, קטעים זעירים) לא יסומן (0 = כבוי)')));
-      const blinkVal = h('b', { class: 'cmp-val' }), blinkIn = h('input', { type: 'range', min: 200, max: 2000, step: 100, value: this.cmpSet.blinkMs, 'aria-label': tr('זמן בין החלפות') });
-      const blinkShow = () => { blinkVal.textContent = (blinkIn.value / 1000).toFixed(1) + tr(' שנ׳'); };
-      blinkIn.oninput = () => { this.cmpSet.blinkMs = +blinkIn.value; prefs.cmpBlinkMs = +blinkIn.value; blinkShow(); };
-      blinkIn.onchange = () => savePrefs();
-      blinkShow();
-      const blinkBox = h('label', { class: 'cmp-tol' }, h('span', {}, tr('זמן בין החלפות')), blinkIn, blinkVal);
+      // הבהוב: כמה זמן מוצגת כל תוכנית (בנפרד לישנה ולחדשה)
+      const blinkSl = (key, label) => {
+        const val = h('b', { class: 'cmp-val' }), inp = h('input', { type: 'range', min: 200, max: 5000, step: 100, value: this.cmpSet[key], 'aria-label': label });
+        const show = () => { val.textContent = (inp.value / 1000).toFixed(1) + tr(' שנ׳'); };
+        inp.oninput = () => { this.cmpSet[key] = +inp.value; prefs['cmp' + key[0].toUpperCase() + key.slice(1)] = +inp.value; show(); };
+        inp.onchange = () => savePrefs();
+        show();
+        return h('label', { class: 'cmp-tol' }, h('span', {}, label), inp, val);
+      };
+      const blinkBox = h('span', { class: 'cmp-blinkbox' }, blinkSl('blinkMs', tr('זמן הישנה')), blinkSl('blinkMsB', tr('זמן החדשה')));
       // סימון גם של מה שקיים רק באחת התוכניות (מחוץ לגבולות הדף של השנייה). כבוי = כמו קודם: האזור הנוסף נשאר אפור
       const clipCb = h('input', { type: 'checkbox', checked: this.cmpSet.clip === false });
       clipCb.onchange = () => { this.cmpSet.clip = !clipCb.checked; prefs.cmpClip = !clipCb.checked; savePrefs(); if (this.cmp && CHANGE_MODES.has(this.cmp.mode)) later(); };
       const clipLbl = h('label', { class: 'check', title: tr('כשאחת התוכניות גדולה/רחבה יותר, האזור הנוסף שלה יסומן כשינוי (הוספה). כבוי: האזור הנוסף נשאר אפור ולא מסומן') }, clipCb, tr('סמן גם מה שקיים רק באחת התוכניות (מחוץ לדף של השנייה)'));
       const busy = h('small', { class: 'cmp-busy' });
       const chips = h('span', { class: 'cmp-chips' });
+      // מקרא: מי הישנה ומי החדשה (לפי מספר/תאריך הגרסה, לא לפי איזו פתוחה), עם מספר הגרסה והתאריך
       const paintChips = () => {
         const chip = (col, txt) => h('span', { class: 'cmp-chip' }, h('i', { style: `background:${col}` }), txt);
-        chips.replaceChildren(chip(this.cmpSet.colA, tr('ישנה (הפתוחה)')), chip(this.cmpSet.colB, tr('חדשה (ההשוואה)')));
+        const vB = this.cmp && S.P.versions.get(this.cmp.vid);
+        const desc = (v, tag) => (v ? `V${S.verNo(v)} · ${fmtDate(v.date)}${v.planId !== this.planId ? ' · ' + dn(S.P.plans.get(v.planId)?.name || '') : ''} (${tag})` : tag);
+        const a = chip(this.cmpCol('A'), (this.cmp?.rev ? tr('חדשה') : tr('ישנה')) + ': ' + desc(this.version, tr('הפתוחה')));
+        const b = chip(this.cmpCol('B'), (this.cmp?.rev ? tr('ישנה') : tr('חדשה')) + ': ' + desc(vB, tr('ההשוואה')));
+        chips.replaceChildren(...(this.cmp?.rev ? [b, a] : [a, b]), h('button', { class: 'btn sm cmp-swap', title: tr('החלף: מי נחשבת ישנה ומי חדשה'), onclick: () => this.cmpSwapRoles() }, icon('swap', 15), tr('החלף')));
       };
+      this.cmpPaintChips = paintChips;
       const colorIn = (key, label) => {
         const pk = { colA: 'cmpA', colB: 'cmpB', colS: 'cmpS' }[key];
         const inp = h('input', { type: 'color', value: this.cmpSet[key], 'aria-label': label });
@@ -87,7 +97,7 @@ export function installCompare(V) {
         return h('label', { class: 'cmp-col' }, h('span', {}, label), inp);
       };
       const colS = colorIn('colS', tr('צבע: זהה בשתיהן'));
-      const colBox = h('span', { class: 'cmp-colors' }, colorIn('colA', tr('צבע: ישנה (הפתוחה)')), colorIn('colB', tr('צבע: חדשה (ההשוואה)')), colS);
+      const colBox = h('span', { class: 'cmp-colors' }, colorIn('colA', tr('צבע: ישנה')), colorIn('colB', tr('צבע: חדשה')), colS);
       this.chBusy = busy;
       paintChips();
 
@@ -109,8 +119,8 @@ export function installCompare(V) {
       const noteCb = h('input', { type: 'checkbox', checked: this.cmpNoteMode !== false });
       noteCb.onchange = () => { this.cmpNoteMode = noteCb.checked; this.updateUndo(); this.cmpUndoUI?.(); };
       this.cmpNoteMode = noteCb.checked;
-      const nUndo = h('button', { class: 'btn sm', title: 'Ctrl+Z', onclick: () => this.undo() }, icon('undo', 16), tr('בטל'));
-      const nRedo = h('button', { class: 'btn sm', title: 'Ctrl+Y', onclick: () => this.redo() }, icon('redo', 16), tr('חזור'));
+      const nUndo = h('button', { class: 'btn sm cmp-ur', title: 'Ctrl+Z', onclick: () => this.undo() }, icon('undo', 16), tr('בטל'));
+      const nRedo = h('button', { class: 'btn sm cmp-ur', title: 'Ctrl+Y', onclick: () => this.redo() }, icon('redo', 16), tr('חזור'));
       const nClear = h('button', { class: 'btn sm', onclick: () => this.cmpClearNotes() }, tr('מחק את הסימונים שלי'));
       noteRow.replaceChildren(h('b', {}, tr('סימונים על ההשוואה:')), h('label', { class: 'check' }, noteCb, tr('צייר על ההשוואה בלבד (לא על התוכנית)')), nClear,
         h('small', { class: 'hint-inline' }, tr('בחרו כלי (חץ / מלבן / עיגול / הדגשה / עט) בסרגל הכלים.')));
@@ -125,7 +135,7 @@ export function installCompare(V) {
         chips.style.display = m === 'split' ? 'none' : '';
         editRow.style.display = ch ? '' : 'none';
         op.disabled = m === 'split';
-        opWrap.style.display = m === 'split' ? 'none' : '';
+        opWrap.style.display = m === 'split' || m === 'blink' ? 'none' : '';
         hlBtn.classList.toggle('primary', m === 'changes');
       };
       let chT = 0;
@@ -137,6 +147,7 @@ export function installCompare(V) {
         legend.textContent = tr('טוען…');
         try { await this.startCompare(vid, parseInt(pageIn.value, 10) || 1, modeSel.value, op.value / 100); } catch (e) { console.error(e); UI.toast(tr('לא ניתן לטעון את התוכנית להשוואה'), { type: 'error' }); legend.textContent = ''; return; }
         this.updateCmpLegend(legend);
+        paintChips();
         refresh();
         paintRegs();
         this.zonesUI?.();
@@ -241,7 +252,7 @@ export function installCompare(V) {
       const regFilter = h('select', { 'aria-label': tr('סינון אזורים') },
         h('option', { value: 'all' }, tr('הכל')), h('option', { value: 'todo' }, tr('לבדיקה')), h('option', { value: 'ok' }, tr('אושרו')), h('option', { value: 'ignore' }, tr('התעלמות')));
       // סוג האזור: הישנה = הפתוחה, החדשה = ההשוואה
-      const typeOf = (r) => (r.o && r.n ? tr('שונה') : r.o ? tr('הוסר (היה רק בישנה)') : tr('נוסף (רק בחדשה)'));
+      const typeOf = (r) => (r.o && r.n ? tr('שונה') : (r.o ? !this.cmp?.rev : this.cmp?.rev) ? tr('הוסר (היה רק בישנה)') : tr('נוסף (רק בחדשה)'));
       // אישור = "בדקתי, זה שינוי אמיתי" (הריבוע הופך לירוק). התעלמות = "זה לא שינוי": הריבוע נעלם וגם ההדגשה באזור הזה נמחקת
       const setSt = (r, st) => {
         const c = this.cmp; if (!c) return;
@@ -281,8 +292,15 @@ export function installCompare(V) {
       const regHelp = h('small', { class: 'hint-inline' }, tr('"סרוק" מחפש בכל העמוד מקומות שבהם יש הבדל בין הישנה לחדשה, ומסמן כל מקום בריבוע ממוספר (כתום = לבדיקה). לחצו על שורה כדי לקפוץ אליו. ✓ אישור = בדקתי וזה שינוי אמיתי (ירוק). ✕ התעלם = זה לא שינוי: הריבוע וההדגשה באזור נמחקים. אם מסומנים דברים זהים, בדרך כלל זה אי-יישור: יישרו שוב או הגדירו אזור יישור, ואז סרקו שוב. הסטטוסים נשמרים בסריקה חוזרת.'));
 
       const more = h('div', { class: 'cmp-more' });
-      const setMore = (on) => { this.cmpMoreOpen = on; more.classList.toggle('hidden', !on); moreBtn.replaceChildren(icon(on ? 'chevU' : 'chevD', 16), tr('כלים והגדרות')); };
-      const moreBtn = h('button', { class: 'btn sm', onclick: () => setMore(more.classList.contains('hidden')) });
+      const setMore = (on, user) => {
+        this.cmpMoreOpen = on; more.classList.toggle('hidden', !on);
+        moreBtn.classList.toggle('on', on);
+        moreBtn.replaceChildren(icon(on ? 'chevU' : 'chevD', 16), h('span', {}, on ? tr('הסתר כלים והגדרות') : tr('כלים והגדרות')), h('small', {}, on ? '' : tr('יישור · אזורים · רשימת שינויים · הגדרות · הדפסה')));
+        // נפתח מתחת לשורות הראשיות: מגדילים את החלונית ומגלגלים אליו כדי שיהיה ברור שמשהו נפתח
+        if (on && user) requestAnimationFrame(() => { this.cmpEnsureRoom?.(); more.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); });
+        requestAnimationFrame(() => this.cmpScrollHint?.());
+      };
+      const moreBtn = h('button', { class: 'btn sm cmp-morebtn', 'aria-expanded': 'false', onclick: () => { setMore(more.classList.contains('hidden'), true); moreBtn.setAttribute('aria-expanded', String(this.cmpMoreOpen)); } });
       const tolHint = h('small', { class: 'hint-inline' }, tr('כמה "מעבר" מותר לפני שהפרש נחשב שינוי. מגדילים כשיש הרבה רעש, מקטינים כדי לא לפספס שינויים קטנים.'));
       const zonesBody = this.buildZonesTab();
       // לשוניות: יישור / אזורים / שינויים / הגדרות / סימונים והדפסה
@@ -297,7 +315,7 @@ export function installCompare(V) {
           h('small', { class: 'hint-inline' }, tr('בעכבר: כפתור שמאלי = הזזת שתיהן · כפתור ימני = הזזת תוכנית אחת (הנבחרת בכפתורי "גרירה") · Alt + גלגלת = שינוי גודל של התוכנית הנבחרת. Ctrl+Z / Ctrl+Y מבטלים ומחזירים כל פעולה.'))]],
         ['zones', tr('אזורים'), zonesBody],
         ['changes', tr('רשימת שינויים'), [regRow, regHelp, regList]],
-        ['settings', tr('הגדרות'), [h('div', { class: 'cmp-row' }, colBox, blinkBox), h('div', { class: 'cmp-row' }, tolBox, clipLbl), tolHint]],
+        ['settings', tr('הגדרות'), [h('div', { class: 'cmp-row' }, colBox), h('div', { class: 'cmp-row' }, tolBox, clipLbl), tolHint]],
         ['tools', tr('סימונים והדפסה'), [editRow, noteRow,
           h('div', { class: 'cmp-row' },
             h('button', { class: 'btn sm', onclick: () => this.printDialog({ compare: true }) }, icon('print', 16), tr('הדפס / שמור את ההשוואה')),
@@ -317,29 +335,96 @@ export function installCompare(V) {
       more.append(tabBar, ...Object.values(tabs).map((t) => t.body), legend);
       selTab(tabs[this.cmpTab] ? this.cmpTab : 'align');
       const hlBtn = h('button', { class: 'btn sm', title: tr('הדגשת שינויים לפי היישור הנוכחי'), onclick: () => changeMode(modeSel.value === 'changes' ? 'diff' : 'changes') }, tr('הדגש שינויים'));
-      const aBtn = dragBtn('both', tr('שתיהן'), tr('גרירה באצבע מזיזה את שתי התוכניות יחד (כל התצוגה)')), oBtn = dragBtn('A', tr('רק ישנה'), tr('גרירה באצבע מזיזה רק את הישנה (הפתוחה). בעכבר: כפתור ימני')), nBtn = dragBtn('B', tr('רק חדשה'), tr('גרירה באצבע מזיזה רק את החדשה (ההשוואה). בעכבר: כפתור ימני'));
+      const aBtn = dragBtn('both', tr('שתיהן'), tr('גרירה באצבע מזיזה את שתי התוכניות יחד (כל התצוגה)')), oBtn = dragBtn('A', tr('רק הפתוחה'), tr('גרירה באצבע מזיזה רק את התוכנית הפתוחה. בעכבר: כפתור ימני')), nBtn = dragBtn('B', tr('רק ההשוואה'), tr('גרירה באצבע מזיזה רק את תוכנית ההשוואה. בעכבר: כפתור ימני'));
+      const excBtn = h('button', { class: 'btn sm cmp-exc', title: tr('סימון חריג: גררו מלבן סביב האביזר שנוסף או זז, ומלאו פרטים (לא חובה)'), onclick: () => this.setTool(this.tool === 'exc' ? 'pan' : 'exc') }, icon('flag', 16), tr('סמן חריג'));
+      this.cmpExcBtn = excBtn;
+      // ידית לשינוי הגובה: כמה מהמסך לתוכנית וכמה לפקדי ההשוואה
+      const grip = h('div', { class: 'cmp-grip', role: 'separator', 'aria-orientation': 'horizontal', title: tr('גררו כדי לקבוע כמה מהמסך לתוכנית וכמה לפקדים'), 'aria-label': tr('גודל חלונית ההשוואה') }, h('i'),
+        h('button', { class: 'icon-btn sm cmp-close', 'aria-label': tr('סגור השוואה'), title: tr('סגור השוואה'), onpointerdown: (e) => e.stopPropagation(), onclick: () => this.closeCompare() }, icon('x', 18)));
+      this.cmpGripInit(grip);
       this.cmpBar.replaceChildren(
-        h('div', { class: 'cmp-row' }, h('b', {}, tr('השוואה עם:')), planSel, verSel, h('span', {}, tr('עמוד')), pageIn,
-          h('button', { class: 'btn sm primary', onclick: apply }, tr('השווה')), moreBtn, h('button', { class: 'icon-btn sm', 'aria-label': tr('סגור השוואה'), onclick: () => this.closeCompare() }, icon('x', 18))),
-        h('div', { class: 'cmp-row cmp-main' }, h('b', { class: 'cmp-lbl' }, tr('תצוגה:')), modeSel, opWrap, chips, hlBtn, busy),
-        h('div', { class: 'cmp-row cmp-main' }, h('b', { class: 'cmp-lbl' }, tr('גרירה בנגיעה:')), aBtn, oBtn, nBtn, nUndo, nRedo, autoBtn),
+        grip,
+        h('div', { class: 'cmp-row cmp-head' }, h('b', { class: 'cmp-title' }, icon('compare', 16), tr('השוואה עם:')), planSel, verSel, h('label', { class: 'cmp-page' }, h('span', {}, tr('עמוד')), pageIn),
+          h('button', { class: 'btn sm primary', onclick: apply }, tr('השווה'))),
+        h('div', { class: 'cmp-row cmp-legendrow' }, chips),
+        h('div', { class: 'cmp-row cmp-main' }, h('b', { class: 'cmp-lbl' }, tr('תצוגה')), modeSel, opWrap, blinkBox, hlBtn, busy),
+        h('div', { class: 'cmp-row cmp-main' }, h('b', { class: 'cmp-lbl' }, tr('גרירה')), h('span', { class: 'cmp-seg' }, aBtn, oBtn, nBtn), h('span', { class: 'cmp-seg' }, nUndo, nRedo), autoBtn, excBtn),
+        moreBtn,
         more);
+      this.cmpBar.onscroll = () => this.cmpScrollHint();
       setMore(this.cmpMoreOpen != null ? this.cmpMoreOpen : window.innerWidth > 900);
       this.cmpBar.classList.remove('hidden');
       this.el.classList.add('cmp-open');
+      this.cmpApplyHeight();
+      requestAnimationFrame(() => this.cmpScrollHint());
       this.cmpUI = { setVersion, apply, refresh };
       syncControls(); syncDrag();
       if (preVid) { setVersion(preVid); apply(); }
     },
 
+    // ברירת מחדל להשוואה: פתוחה הנוכחית → הגרסה הקודמת לה; פתוחה גרסה ישנה → הנוכחית
+    defaultCmpVersion() {
+      const vs = S.versionsOf(this.planId).filter((v) => v.id !== this.version?.id);
+      if (!vs.length) return null;
+      const cur = S.P.versions.get(this.plan?.currentVersionId);
+      if (cur && cur.id !== this.version?.id) return cur;
+      const mine = S.verNo(this.version);
+      const older = vs.filter((v) => S.verNo(v) < mine).sort((a, b) => S.verNo(b) - S.verNo(a));
+      return older[0] || vs[0];
+    },
+    // צבע השכבה: הישנה תמיד בצבע "ישנה" והחדשה בצבע "חדשה", גם כשהפתוחה היא החדשה
+    cmpCol(which) {
+      const st = this.cmpSet || cmpDefaults(), rev = !!this.cmp?.rev;
+      return (which === 'A') !== rev ? st.colA : st.colB;
+    },
+    cmpSwapRoles() {
+      this.cmpSwapUser = !this.cmpSwapUser;
+      if (!this.cmp) { UI.toast(tr('ההחלפה תחול בהשוואה')); return; }
+      this.cmp.rev = !this.cmp.rev;
+      this.cmpApplyLayerStyles();
+      if (CHANGE_MODES.has(this.cmp.mode)) this.renderChanges();
+      this.cmpPaintChips?.(); this.cmpRegUI?.();
+      UI.toast(this.cmp.rev ? tr('עכשיו: הפתוחה = החדשה') : tr('עכשיו: הפתוחה = הישנה'), { ms: 1800 });
+    },
+    // ---------- גובה חלונית ההשוואה (ידית גרירה) ----------
+    cmpGripInit(grip) {
+      let y0 = 0, h0 = 0, id = null;
+      grip.addEventListener('pointerdown', (e) => { e.preventDefault(); id = e.pointerId; y0 = e.clientY; h0 = this.cmpBar.getBoundingClientRect().height; try { grip.setPointerCapture(id); } catch { /* ignore */ } grip.classList.add('drag'); });
+      grip.addEventListener('pointermove', (e) => {
+        if (e.pointerId !== id) return;
+        const H = this.el.clientHeight || window.innerHeight;
+        const nh = clamp(h0 + (y0 - e.clientY), 60, H * 0.85);
+        this.cmpH = nh / H; this.cmpApplyHeight();
+      });
+      const up = (e) => { if (e.pointerId !== id) return; id = null; grip.classList.remove('drag'); prefs.cmpH = this.cmpH; savePrefs(); this.cmpScrollHint(); };
+      grip.addEventListener('pointerup', up); grip.addEventListener('pointercancel', up);
+      grip.addEventListener('dblclick', () => { this.cmpH = null; prefs.cmpH = null; savePrefs(); this.cmpApplyHeight(); });
+    },
+    cmpApplyHeight() {
+      if (this.cmpH === undefined) this.cmpH = prefs.cmpH || null;
+      const b = this.cmpBar.style;
+      if (this.cmpH) { b.height = Math.round(this.cmpH * 100) + 'dvh'; b.maxHeight = 'none'; } else { b.height = ''; b.maxHeight = ''; }
+      this.onResize?.();
+    },
+    // "כלים והגדרות" נפתח: אם החלונית נמוכה מדי, מגדילים אותה כדי שיראו את התוכן
+    cmpEnsureRoom() {
+      const H = this.el.clientHeight || window.innerHeight, cur = this.cmpBar.getBoundingClientRect().height;
+      if (cur < H * 0.45) { this.cmpH = 0.5; this.cmpApplyHeight(); }
+    },
+    // סימן שיש עוד תוכן למטה בחלונית (גלילה)
+    cmpScrollHint() {
+      const b = this.cmpBar; if (!b) return;
+      b.classList.toggle('more-below', b.scrollHeight - b.scrollTop - b.clientHeight > 6);
+    },
+
     updateCmpLegend(el) {
       const mode = this.cmp?.mode;
       el.replaceChildren(h('small', {},
-        mode === 'changes' ? tr('צבע "ישנה" = קיים רק בתוכנית הפתוחה (הוסר) · צבע "חדשה" = קיים רק בתוכנית ההשוואה (נוסף) · אפור = זהה. "הזזה מותרת" מסנן הבדלים שנובעים מאי-יישור קל. ')
+        mode === 'changes' ? tr('צבע "ישנה" = קיים רק בגרסה הישנה (הוסר) · צבע "חדשה" = קיים רק בגרסה החדשה (נוסף) · אפור = זהה. "הזזה מותרת" מסנן הבדלים שנובעים מאי-יישור קל. ')
           : mode === 'sidechanges' ? tr('שתי התוכניות זו לצד זו (זום והזזה משותפים). בכל אחת מסומן בצבע רק מה שקיים בה ולא בשנייה. ')
-            : mode === 'diff' ? tr('שתי התוכניות זו מעל זו: הישנה (הפתוחה) והחדשה (ההשוואה) בצבעים שונים, ומה שחופף בדיוק נראה כהה. זה מצב היישור: גררו עד שהקווים חופפים, ואז לחצו "הדגש שינויים". ')
+            : mode === 'diff' ? tr('שתי התוכניות זו מעל זו: הישנה והחדשה בצבעים שונים, ומה שחופף בדיוק נראה כהה. זה מצב היישור: גררו עד שהקווים חופפים, ואז לחצו "הדגש שינויים". ')
               : mode === 'overlay' ? tr('התוכנית להשוואה מונחת מעל הפתוחה בשקיפות שנבחרה. ')
-                : mode === 'blink' ? tr('התצוגה מתחלפת בין שני מצבים: התוכנית הפתוחה (הישנה) לבין תוכנית ההשוואה (החדשה). בשניהם מה שזהה בדיוק מופיע באפור, וכל מה שמבהב בצבע הוא מה שהשתנה. ') : tr('שתי התוכניות זו לצד זו עם זום והזזה משותפים. '),
+                : mode === 'blink' ? tr('התצוגה מתחלפת בין הישנה לחדשה (את זמן התצוגה של כל אחת קובעים ליד בחירת המצב). מה שזהה בדיוק מופיע באפור, וכל מה שמהבהב בצבע הוא מה שהשתנה. ') : tr('שתי התוכניות זו לצד זו עם זום והזזה משותפים. '),
         tr('זו השוואה חזותית בלבד – לא זיהוי אוטומטי של שינויים, והיא אמינה רק כשהתוכניות מיושרות. אפשר לתקן סימונים ידנית.'),
         this.cmp?.sizeNote ? ' ' + this.cmp.sizeNote : ''));
     },
@@ -357,11 +442,13 @@ export function installCompare(V) {
       this.cmpDoc = doc;
       if (!keep) this.cmpTgt = 'g';
       const vr = S.P.versions.get(vid), pl = vr && S.P.plans.get(vr.planId);
-      this.cmp = { vid, label: pl ? `${pl.name} V${vr.number}` : '', page: pg, mode, opacity, baseS: 1, rotB: keep ? prev.rotB : 0, edits: keep ? prev.edits : [], notes: keep ? prev.notes : [], hist: keep ? prev.hist : [], redo: keep ? prev.redo : [], regs: keep ? prev.regs || [] : [], regSel: -1, who: this.cmpWho || 'B', zones: keep ? prev.zones || [] : [], zoneN: keep ? prev.zoneN || 0 : 0, zonesOn: keep ? prev.zonesOn !== false : true, zoneLines: keep ? prev.zoneLines !== false : true };
+      const rev = !!(vr && vr.id !== this.version?.id && S.verOlder(vr, this.version)) !== !!this.cmpSwapUser; // הפתוחה חדשה מההשוואה: הפתוחה בצבע "חדשה"
+      this.cmp = { vid, rev, label: pl ? `${pl.name} V${S.verNo(vr)}` : '', page: pg, mode, opacity, baseS: 1, rotB: keep ? prev.rotB : 0, edits: keep ? prev.edits : [], notes: keep ? prev.notes : [], hist: keep ? prev.hist : [], redo: keep ? prev.redo : [], regs: keep ? prev.regs || [] : [], regSel: -1, who: this.cmpWho || 'B', zones: keep ? prev.zones || [] : [], zoneN: keep ? prev.zoneN || 0 : 0, zonesOn: keep ? prev.zonesOn !== false : true, zoneLines: keep ? prev.zoneLines !== false : true };
       await this.loadCompareLayer(al);
       await this.zonesRebuild();
       this.setCompareMode(mode, opacity);
       this.renderCmpEdits(); this.updateUndo(); this.cmpUndoUI?.();
+      this._cmpExcCache = null; this.drawCmpExc?.();
     },
 
     async loadCompareLayer(al) {
@@ -456,6 +543,7 @@ export function installCompare(V) {
       const wasSplit = this.split;
       this.split = mode === 'split' || mode === 'sidechanges';
       const changes = CHANGE_MODES.has(mode);
+      this.blinkLayers(false);
       if (changes) { this.cmpSet = this.cmpSet || cmpDefaults(); this.cmpSet.emph = opacity; } else this.hideChanges();
       this.stopBlink();
       this._alPrev = false;
@@ -464,28 +552,44 @@ export function installCompare(V) {
       this.layerA.removeDetail(); this.layerB.removeDetail();
       if (wasSplit !== this.split) this.fit(this.fitMode || 'page'); else this.setView(this.scale, this.tx, this.ty, { keepFit: !!this.fitMode });
       this.scheduleDetail(50);
+      if (mode === 'blink') this.startBlink(); // מתחיל מיד (בין התוכניות עצמן) ולא מחכה לחישוב ההבדלים, שבטלפון יכול להתעכב
     },
 
     // הבהוב: מתחלף בין "הישנה + הזהה באפור" לבין "החדשה + הזהה באפור" (שני הקנבסים של מצב "זו לצד זו" מוצבים זה על זה)
+    // flip=false: מוצגת התוכנית הפתוחה (A), flip=true: תוכנית ההשוואה (B). זמן התצוגה של כל אחת לפי "זמן הישנה" / "זמן החדשה"
     startBlink() {
       if (this._blink) return;
       let flip = false;
       const apply = () => {
         const e = this.chEls || [];
-        if (e.length === 2) { e[0].style.display = flip ? 'none' : ''; e[1].style.display = flip ? '' : 'none'; }
-        if (this.chBusy) this.chBusy.textContent = flip ? tr('מוצגת: החדשה (תוכנית ההשוואה)') : tr('מוצגת: הישנה (התוכנית הפתוחה)');
+        if (e.length === 2) { this.blinkLayers(false); e[0].style.display = flip ? 'none' : ''; e[1].style.display = flip ? '' : 'none'; }
+        else this.blinkLayers(true, flip); // ההדגשה עוד לא חושבה (או נכשלה במכשיר): מהבהבים בין התוכניות עצמן
+        const isOld = flip === !!this.cmp?.rev;
+        if (this.chBusy) this.chBusy.textContent = (isOld ? tr('מוצגת: הישנה') : tr('מוצגת: החדשה')) + (flip ? tr(' (ההשוואה)') : tr(' (הפתוחה)'));
       };
+      const dur = () => { const st = this.cmpSet || {}, isOld = flip === !!this.cmp?.rev; return Math.max(150, (isOld ? st.blinkMs : st.blinkMsB || st.blinkMs) || 700); };
       const tick = () => {
         if (!this.cmp || this.cmp.mode !== 'blink') { this.stopBlink(); return; }
         flip = !flip; apply();
-        this._blink = setTimeout(tick, Math.max(150, (this.cmpSet && this.cmpSet.blinkMs) || 700));
+        this._blink = setTimeout(tick, dur());
       };
       this._blinkApply = apply;
-      this._blink = setTimeout(tick, Math.max(150, (this.cmpSet && this.cmpSet.blinkMs) || 700));
+      apply();
+      this._blink = setTimeout(tick, dur());
+    },
+    // הבהוב פשוט בין שתי השכבות (בלי חישוב הבדלים)
+    blinkLayers(on, flip) {
+      const A = this.layerA.el.style, B = this.layerB.el.style;
+      if (!on) { if (this._blinkL) { this._blinkL = false; A.visibility = ''; if (this.cmp) this.cmpApplyLayerStyles(); } return; }
+      this._blinkL = true;
+      this.layerA.setCssTint(this.cmpCol('A')); this.layerB.setCssTint(this.cmpCol('B'));
+      B.mixBlendMode = 'normal'; B.opacity = 1;
+      A.visibility = flip ? 'hidden' : ''; B.display = flip ? '' : 'none';
     },
     stopBlink() {
       if (this._blink) { clearTimeout(this._blink); this._blink = null; }
       this._blinkApply = null;
+      this.blinkLayers(false);
       if (this.chBusy && /^(מוצגת|Showing)/.test(this.chBusy.textContent || '')) this.chBusy.textContent = '';
     },
 
@@ -498,6 +602,7 @@ export function installCompare(V) {
       this.cmp = null; this.split = false; this.alignDrag = false; this.cmpUI = null; this.cmpUndoUI = null; this.zonesUI = null; this.cmpTgt = 'g'; this._alPrev = false; this._alB = null;
       this.hideChanges();
       this.gCmp.textContent = ''; this.gDraft.textContent = '';
+      if (this.gCmpExc) this.gCmpExc.textContent = ''; this._cmpExcBoxes = [];
       this.layerA.setCssTint(null); this.layerB.setCssTint(null);
       this.layerB.el.style.cssText = 'display:none'; this.layerB.removeDetail();
       destroyDoc(this.cmpDoc); this.cmpDoc = null;

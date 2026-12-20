@@ -142,6 +142,21 @@ export const childFolders = (id) => kids.get(id || null) || [];
 export const plansIn = (id) => plansBy.get(id || null) || [];
 export const versionsOf = (planId) => versBy.get(planId) || [];
 export const curVer = (plan) => (plan ? P.versions.get(plan.currentVersionId) : null);
+// מספר הגרסה המוצג: לפי הסדר הכרונולוגי (תאריך הגרסה, ואז סדר ההעלאה) – V1 הישנה ביותר, המספר הגבוה החדשה ביותר
+export function verNo(v) {
+  if (!v) return '?';
+  const vs = versionsOf(v.planId);
+  if (!vs.length) return v.number || 1;
+  const asc = [...vs].sort((x, y) => String(x.date || '').localeCompare(String(y.date || '')) || (x.number || 0) - (y.number || 0));
+  const i = asc.findIndex((x) => x.id === v.id);
+  return i < 0 ? v.number || 1 : i + 1;
+}
+// האם גרסה a ישנה יותר מגרסה b (לפי אותו סדר). לתוכניות שונות – לפי התאריך בלבד
+export function verOlder(a, b) {
+  if (!a || !b) return true;
+  if (a.planId === b.planId) return verNo(a) < verNo(b);
+  return String(a.date || '') <= String(b.date || '');
+}
 
 export function folderPath(id) {
   const out = [];
