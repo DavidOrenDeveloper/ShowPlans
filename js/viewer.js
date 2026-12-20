@@ -247,7 +247,7 @@ class Viewer {
     s.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
     s.addEventListener('contextmenu', (e) => { e.preventDefault(); this.rightClickMenu(e); });
     s.addEventListener('pointerleave', () => { this._hov = null; });
-    s.addEventListener('dblclick', (e) => { if (POLY_TOOLS.has(this.tool)) { e.preventDefault(); this.finishArea(true); } else if (this.selected && this.selected.type === 'text') this.startInline(); });
+    s.addEventListener('dblclick', (e) => { if (POLY_TOOLS.has(this.tool)) { e.preventDefault(); this.finishArea(true); } else if (this.selected && this.selected.type === 'text') this.startInline(); else if (this.selected && this.selected.exc && this.tool !== 'exc') this.excOpen(this.selected); });
     // Ctrl אמיתי מהמקלדת (צביטה במשטח מגע שולחת גלגלת עם ctrlKey בלי ללחוץ על Ctrl – אותה משאירים כזום)
     this.keyFn = (e) => { if (e.key === 'Control' || e.key === 'Meta') this.ctrlHeld = true; this.onKey(e); };
     this.keyUpFn = (e) => { if (e.code === 'Space') this.spaceDown = false; if (e.key === 'Shift') this.shiftDown = false; if (e.key === 'Control' || e.key === 'Meta') this.ctrlHeld = false; };
@@ -1153,9 +1153,19 @@ class Viewer {
   }
   toolDown(pt, e) {
     const p0 = this.toPage(pt);
-    if (this.tool === 'exc') { // נגיעה בחריג קיים (של התוכנית או של תוכנית ההשוואה) פותחת אותו
+    if (this.tool === 'exc') { // חריג קיים: ידיות = שינוי גודל, הקשה = בחירה + גרירה, הקשה כפולה = פרטים
+      const sel = this.selected, base = { id: e.pointerId, sx: pt.x, sy: pt.y, moved: false, t: performance.now() };
+      const hd = sel && sel.exc && canExcEdit() && this.canEditItem(sel) && this.hitHandle(p0);
+      if (hd) { this._excTap = null; this.gesture = this.handleGesture(hd, base, p0); return; }
       const hit = this.hitAll(p0).find((x) => x.exc);
-      if (hit) { this.select(hit); this.excOpen(hit); return; }
+      if (hit) {
+        const t1 = this._excTap, now = performance.now();
+        this._excTap = { id: hit.id, t: now };
+        if (t1 && t1.id === hit.id && now - t1.t < 450) { this._excTap = null; this.select(hit); this.excOpen(hit); return; }
+        if (hit !== this.selected) { this.select(hit); this.renderProps(); }
+        this.gesture = { ...base, type: 'move', p0, before: clone(hit), wasSel: true, ro: !canExcEdit() || !this.canEditItem(hit) };
+        return;
+      }
       const hb = this.cmpExcHit?.(p0);
       if (hb) { this.excOpenB(hb); return; }
     }
@@ -1480,7 +1490,12 @@ class Viewer {
       if (type === 'path' && prefs.mseg) it.seg = 1;
     }
     if (type === 'link') { it.color = '#1d4e89'; it.width = 2 / sc; it.fontSize = 14 / sc; }
-    if (d.exc) { it.color = EXC_COLOR; it.width = 2.2 / this.refScale(); it.fontSize = 13 / this.refScale(); it.op = 1; delete it.fill; delete it.fillOp; }
+    if (d.exc) { // עיצוב החריג: לפי מה שהמשתמש בחר בפעם האחרונה (prefs.excStyle), אחרת ברירת מחדל
+      const xs = prefs.excStyle || {}, ref = this.refScale();
+      it.color = xs.color || EXC_COLOR; it.width = (xs.w || 2.2) / ref; it.fontSize = (xs.ls || 8) / ref; it.op = xs.op == null ? 1 : xs.op;
+      it.fill = xs.fill === undefined ? EXC_COLOR : xs.fill; it.fillOp = xs.fillOp == null ? 0.07 : xs.fillOp;
+      if (xs.lbl === false) it.lbl = false; if (xs.lcolor) it.lcolor = xs.lcolor;
+    }
     if (it.layer === 'markups' || it.layer === 'measurements') { // קבוצת הסימונים שבה מסמנים עכשיו
       const g = this.grpActive();
       if (g) it.grp = g;

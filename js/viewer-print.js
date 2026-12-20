@@ -21,6 +21,7 @@ const loadPrintPrefs = () => { try { return { ...DEFAULT_PRINT, ...JSON.parse(lo
 const savePrintPrefs = (v) => { try { localStorage.setItem(PP_KEY, JSON.stringify(v)); } catch { /* ignore */ } };
 
 // קובץ PDF מכמה תמונות JPEG (עמוד לכל תמונה, בגודל עמוד לפי נקודות)
+// p.imgs (אופציונלי): תמונות חדות נוספות מעל הרקע [{ jpeg, W, H, x, y, w, h }] · p.links: אזורים לחיצים [{ x, y, w, h, url }] – בפיקסלים של הרקע
 export function jpegsToPdf(pages) {
   const enc = new TextEncoder();
   const parts = [], offsets = [];
@@ -28,21 +29,37 @@ export function jpegsToPdf(pages) {
   const push = (x) => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); off += b.length; };
   const obj = (n, content) => { offsets[n] = off; push(`${n} 0 obj\n${content}\nendobj\n`); };
   const N = pages.length;
+  let next = 3 + 3 * N; // אובייקטים נוספים (תמונות וקישורים) אחרי העמודים
+  const extra = pages.map((p) => ({ imgs: (p.imgs || []).map(() => next++), links: (p.links || []).map(() => next++) }));
+  const esc = (t) => String(t).replace(/[\\()]/g, (c) => '\\' + c);
   push('%PDF-1.4\n');
   obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
   obj(2, `<< /Type /Pages /Kids [${pages.map((_, i) => `${3 + 3 * i} 0 R`).join(' ')}] /Count ${N} >>`);
-  pages.forEach((p, i) => {
-    const pg = 3 + 3 * i, ct = pg + 1, im = pg + 2;
-    const w = p.wPt.toFixed(2), hh = p.hPt.toFixed(2);
-    obj(pg, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${hh}] /Resources << /XObject << /Im0 ${im} 0 R >> >> /Contents ${ct} 0 R >>`);
-    const content = `q ${w} 0 0 ${hh} 0 0 cm /Im0 Do Q`;
-    obj(ct, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
-    offsets[im] = off;
-    push(`${im} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${p.W} /Height ${p.H} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.jpeg.length} >>\nstream\n`);
-    push(p.jpeg);
+  const imgObj = (n, W, H, jpeg) => {
+    offsets[n] = off;
+    push(`${n} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${W} /Height ${H} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`);
+    push(jpeg);
     push('\nendstream\nendobj\n');
+  };
+  pages.forEach((p, i) => {
+    const pg = 3 + 3 * i, ct = pg + 1, im = pg + 2, ex = extra[i];
+    const w = p.wPt.toFixed(2), hh = p.hPt.toFixed(2), kx = p.wPt / p.W, ky = p.hPt / p.H;
+    const box = (r) => [r.x * kx, p.hPt - (r.y + r.h) * ky, r.w * kx, r.h * ky].map((v) => v.toFixed(2));
+    const xo = [`/Im0 ${im} 0 R`, ...ex.imgs.map((n, j) => `/Im${j + 1} ${n} 0 R`)].join(' ');
+    const annots = ex.links.length ? ` /Annots [${ex.links.map((n) => `${n} 0 R`).join(' ')}]` : '';
+    obj(pg, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${hh}] /Resources << /XObject << ${xo} >> >> /Contents ${ct} 0 R${annots} >>`);
+    const content = `q ${w} 0 0 ${hh} 0 0 cm /Im0 Do Q` + (p.imgs || []).map((m, j) => { const [x, y, bw, bh] = box(m); return ` q ${bw} 0 0 ${bh} ${x} ${y} cm /Im${j + 1} Do Q`; }).join('');
+    obj(ct, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+    imgObj(im, p.W, p.H, p.jpeg);
   });
-  const total = 3 + 3 * N, xref = off;
+  pages.forEach((p, i) => {
+    (p.imgs || []).forEach((m, j) => imgObj(extra[i].imgs[j], m.W, m.H, m.jpeg));
+    (p.links || []).forEach((l, j) => {
+      const kx = p.wPt / p.W, ky = p.hPt / p.H, x0 = l.x * kx, y1 = p.hPt - l.y * ky;
+      obj(extra[i].links[j], `<< /Type /Annot /Subtype /Link /Rect [${x0.toFixed(2)} ${(y1 - l.h * ky).toFixed(2)} ${(x0 + l.w * kx).toFixed(2)} ${y1.toFixed(2)}] /Border [0 0 0] /A << /S /URI /URI (${esc(l.url)}) >> >>`);
+    });
+  });
+  const total = next, xref = off;
   let x = `xref\n0 ${total}\n0000000000 65535 f \n`;
   for (let i = 1; i < total; i++) x += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
   push(x);

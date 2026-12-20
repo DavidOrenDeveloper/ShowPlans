@@ -32,7 +32,7 @@ export function installExc(V) {
     async excCreate(d) {
       if (!canExcEdit()) { UI.toast(tr('אין לך הרשאה לסמן חריגים'), { type: 'error' }); return; }
       const it = this.newItem({ ...d, type: 'rect' });
-      it.exc = { no: await nextNo(), status: 'open', created: Date.now() };
+      it.exc = { no: await nextNo(), status: statusOf('')[0], created: Date.now() };
       // מציגים את המלבן מיד (טיוטה) עד שהחלון נסגר
       this.draft = { ...d, type: 'rect' }; this.renderDraft();
       const targets = this.excTargets();
@@ -124,7 +124,7 @@ export function installExc(V) {
           h('span', { class: 'exc-stchip', style: { background: st[2] } }, st[1]),
           h('button', { class: 'btn sm', onclick: () => exportExc([sel], 'send', tr('חריג #{0}', sel.exc.no) + (sel.exc.title ? ' – ' + sel.exc.title : '')) }, icon('send', 16), tr('שלח')));
       } else {
-        row.push(h('small', { class: 'hint-inline' }, tr('גררו מלבן סביב האביזר שנוסף / זז (או הקישו עליו). הקשה על חריג קיים פותחת אותו.')));
+        row.push(h('small', { class: 'hint-inline' }, tr('גררו מלבן סביב האביזר שנוסף / זז (או הקישו עליו). הקשה על חריג קיים בוחרת אותו (גרירה / ידיות), הקשה כפולה פותחת את הפרטים.')));
       }
       row.push(h('button', { class: 'btn sm', onclick: () => exceptionsScreen({ planId: this.planId }) }, icon('list', 16), tr('חריגים בתוכנית')));
       return row;

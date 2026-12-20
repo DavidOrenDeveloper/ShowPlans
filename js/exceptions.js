@@ -11,6 +11,7 @@ import { dn } from './names.js';
 import { cloud, isAdmin, isCloud } from './cloud.js';
 import { openPdf, destroyDoc } from './pdfio.js';
 import { sendDialog } from './send.js';
+import { prefs, savePrefs, EXC_ST_DEF } from './prefs.js';
 
 // ---------- הרשאות ----------
 // מקומי / מנהל: הכל. עובד: לפי ההרשאה שהמנהל נתן לו ("חריגים": ללא / צפייה / עריכה)
@@ -22,13 +23,10 @@ export function excLevel() {
 export const canExc = () => excLevel() !== 'none';
 export const canExcEdit = () => excLevel() === 'edit';
 
-export const STATUS = () => [
-  ['open', tr('פתוח'), '#e65100'],
-  ['sent', tr('נשלח לאישור'), '#1565c0'],
-  ['approved', tr('אושר'), '#2e7d32'],
-  ['rejected', tr('נדחה'), '#c62828'],
-  ['done', tr('בוצע'), '#6a1b9a'],
-];
+const ST_NAMES = () => ({ open: tr('פתוח'), sent: tr('נשלח לאישור'), approved: tr('אושר'), rejected: tr('נדחה'), done: tr('בוצע') });
+// הסטטוסים ניתנים לעריכה (הוספה, שינוי שם וצבע, מחיקה) – נשמרים במכשיר (prefs.excSt)
+export const STATUS = () => (Array.isArray(prefs.excSt) && prefs.excSt.length ? prefs.excSt.map((s) => [s[0], s[1] || ST_NAMES()[s[0]] || s[0], s[2]])
+  : EXC_ST_DEF.map(([k, c]) => [k, ST_NAMES()[k], c]));
 export const statusOf = (k) => STATUS().find((s) => s[0] === k) || STATUS()[0];
 export const EXC_COLOR = '#d50000';
 
@@ -67,24 +65,55 @@ export async function listAll() {
   return all.filter((it) => it && it.exc && !it.deleted && S.P.versions.has(it.versionId));
 }
 
+// טקסט עזר בשדה הערך לפי שם השדה (במקום "ערך")
+function valHint(k) {
+  k = String(k || '').trim();
+  const H = { [tr('תוכנית')]: tr('איזו תוכנית? (למשל: חשמל מרתף 1-)'), [tr('בניין')]: tr('איזה בניין? (למשל: בניין A)'), [tr('קומה')]: tr('איזו קומה? (למשל: מרתף 1-, קומה 3)'), [tr('חדר / אזור')]: tr('איזה חדר / אזור? (למשל: חדר חשמל, לובי)') };
+  return H[k] || (k ? tr('הכניסו {0}…', k) : tr('הכניסו ערך…'));
+}
+
+// עריכת רשימת הסטטוסים: שם, צבע, הוספה, מחיקה וסדר
+async function editStatuses() {
+  const list = STATUS().map((s) => [...s]);
+  const box = h('div', { class: 'exc-stedit' });
+  const paint = () => box.replaceChildren(...list.map((s, i) => {
+    const name = h('input', { type: 'text', value: s[1], placeholder: tr('שם הסטטוס'), oninput: () => { s[1] = name.value; } });
+    const col = h('input', { type: 'color', value: s[2], 'aria-label': tr('צבע'), oninput: () => { s[2] = col.value; } });
+    return h('div', { class: 'exc-frow' }, col, name,
+      h('button', { type: 'button', class: 'icon-btn sm', 'aria-label': tr('למעלה'), title: tr('למעלה'), disabled: i === 0, onclick: () => { list.splice(i - 1, 0, list.splice(i, 1)[0]); paint(); } }, icon('up', 16)),
+      h('button', { type: 'button', class: 'icon-btn sm', 'aria-label': tr('מחק'), title: tr('מחק'), disabled: list.length < 2, onclick: () => { list.splice(i, 1); paint(); } }, icon('trash', 16)));
+  }));
+  paint();
+  const body = h('div', { class: 'form' }, box,
+    h('div', { class: 'row wrap' },
+      h('button', { type: 'button', class: 'btn sm', onclick: () => { list.push(['s' + uid().slice(0, 6), '', '#607d8b']); paint(); box.lastChild?.querySelector('input[type=text]')?.focus(); } }, icon('plus', 16), tr('הוסף סטטוס')),
+      h('button', { type: 'button', class: 'btn sm', onclick: () => { list.splice(0, list.length, ...EXC_ST_DEF.map(([k, c]) => [k, ST_NAMES()[k], c])); paint(); } }, tr('שחזר ברירת מחדל'))),
+    h('p', { class: 'hint' }, tr('חריג שהסטטוס שלו נמחק יוצג עם הסטטוס הראשון ברשימה.')));
+  const r = await UI.modal({ title: tr('עריכת סטטוסים'), body, buttons: [{ text: tr('ביטול'), value: null }, { text: tr('שמור'), kind: 'primary', value: 'save' }] });
+  if (r !== 'save') return false;
+  prefs.excSt = list.map((s) => [s[0], s[1].trim() || ST_NAMES()[s[0]] || '?', s[2]]); savePrefs();
+  return true;
+}
+
 // ---------- חלון פרטי חריג ----------
 // מחזיר { exc, target } לשמירה, 'delete', או null (ביטול). הכל אופציונלי.
 export async function excDialog(it, { readOnly = false, targets = null, isNew = false } = {}) {
-  const e = { title: '', desc: '', status: 'open', fields: [], ...(it.exc || {}) };
+  const e = { title: '', desc: '', status: STATUS()[0][0], fields: [], ...(it.exc || {}) };
   const plan = S.P.plans.get(it.planId), ver = S.P.versions.get(it.versionId);
   const title = h('input', { type: 'text', value: e.title || '', placeholder: tr('מה השתנה? (למשל: נקודת חשמל נוספה / הוזזה)'), disabled: readOnly });
   const desc = h('textarea', { rows: 3, value: e.desc || '', placeholder: tr('תיאור חופשי, כמויות, הערות לפיקוח…'), disabled: readOnly });
-  let status = e.status || 'open';
+  let status = e.status || STATUS()[0][0];
   const stRow = h('div', { class: 'exc-status' });
   const paintSt = () => stRow.replaceChildren(...STATUS().map(([k, l, c]) => h('button', {
     type: 'button', class: 'exc-st' + (k === status ? ' on' : ''), style: `--c:${c}`, disabled: readOnly, onclick: () => { status = k; paintSt(); },
-  }, l)));
+  }, l)), ...(readOnly ? [] : [h('button', { type: 'button', class: 'icon-btn sm', title: tr('עריכת סטטוסים'), 'aria-label': tr('עריכת סטטוסים'), onclick: async () => { if (await editStatuses()) paintSt(); } }, icon('edit', 16))]));
   paintSt();
   const fieldsBox = h('div', { class: 'exc-fields' });
   const rows = [];
   const addRow = (k = '', v = '', focus = false) => {
     const kIn = h('input', { type: 'text', class: 'exc-k', value: k, placeholder: tr('שם השדה'), disabled: readOnly });
-    const vIn = h('input', { type: 'text', class: 'exc-v', value: v, placeholder: tr('ערך'), disabled: readOnly });
+    const vIn = h('input', { type: 'text', class: 'exc-v', value: v, placeholder: valHint(k), disabled: readOnly });
+    kIn.addEventListener('input', () => { vIn.placeholder = valHint(kIn.value); });
     const r = { kIn, vIn };
     r.el = h('div', { class: 'exc-frow' }, kIn, vIn, readOnly ? null : h('button', { type: 'button', class: 'icon-btn sm', 'aria-label': tr('הסר שדה'), title: tr('הסר שדה'), onclick: () => { r.el.remove(); rows.splice(rows.indexOf(r), 1); } }, icon('x', 16)));
     rows.push(r); fieldsBox.append(r.el);
@@ -193,10 +222,70 @@ function wrap(x, text, maxW) {
   }
   return out;
 }
+// שם היוצר כפי שמופיע באפליקציה (שם המשתמש בפרופיל), גם כשזה המשתמש הנוכחי (ולא "אני")
 async function nameOfOwner(id) {
-  if (!id) return '';
+  const me = cloud.profile;
+  if (!id || (me && id === me.id)) return me ? (me.display_name || me.email || '') : '';
   try { const m = await import('./item-share-ui.js'); await m.getPeople(); return m.nameOf(id); } catch { return ''; }
 }
+
+// ---------- אפשרויות הדוח (נשמרות במכשיר) ----------
+const repOpt = () => ({ ov: true, tb: true, links: true, ...(prefs.excRep || {}) });
+export async function reportOptions() {
+  const o = repOpt();
+  const ck = (k, label) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: o[k], onchange: (e) => { o[k] = e.target.checked; } }), label);
+  const body = h('div', { class: 'form' },
+    ck('ov', tr('מבט כללי על כל התוכנית (עם מיקום החריג)')),
+    ck('tb', tr('חלון פרטי התוכנית (טבלת הכותרת: יועץ, סטטוס, מס׳ גליון, תאריך…)')),
+    ck('links', tr('חריג לחיץ בדוח: פותח את התוכנית באפליקציה על החריג')),
+    h('p', { class: 'hint' }, tr('את מיקום טבלת הכותרת אפשר לקבוע בתוכנית: כלי "אזור" ← סמנו את הטבלה ← "טבלת כותרת לדוח". בלי זה נלקח אזור אוטומטי.')),
+    h('button', { type: 'button', class: 'btn sm', onclick: () => editStatuses() }, icon('edit', 16), tr('עריכת סטטוסים')));
+  const r = await UI.modal({ title: tr('הגדרות דוח חריגים'), body, buttons: [{ text: tr('ביטול'), value: null }, { text: tr('שמור'), kind: 'primary', value: 'save' }] });
+  if (r === 'save') { prefs.excRep = o; savePrefs(); }
+}
+
+// ---------- טבלת הכותרת של התוכנית (לחלון הקטן בדוח) ----------
+// נשמרת לכל תוכנית (או כברירת מחדל לכל התוכניות) כמלבן יחסי 0..1 של העמוד. בלי הגדרה: חיפוש מילים אופייניות בטקסט, ואחרת הפינה הימנית-תחתונה
+const TB_KEY = 'plans.tbRect';
+const tbAll = () => { try { return JSON.parse(localStorage.getItem(TB_KEY) || '{}') || {}; } catch { return {}; } };
+export function setTitleBlock(planId, rect, all = false) {
+  const m = tbAll(); m[all ? '*' : planId] = rect.map((v) => +clamp(v, 0, 1).toFixed(4));
+  try { localStorage.setItem(TB_KEY, JSON.stringify(m)); } catch { /* ignore */ }
+}
+const TB_RE = /קנ["״']?מ|קנה מידה|מהדור|גליון|גיליון|שרטט|תכנן|אישר|סטטוס|מס['׳]? תכנית|scale|revision|drawn|sheet|layout|project n/i;
+async function titleBlockRect(it, page, vp1) {
+  const m = tbAll(), n = m[it.planId] || m['*'];
+  if (n) return [n[0] * vp1.width, n[1] * vp1.height, n[2] * vp1.width, n[3] * vp1.height];
+  try {
+    const tc = await page.getTextContent();
+    const hits = [];
+    for (const t of tc.items) {
+      if (!t.str || !TB_RE.test(t.str)) continue;
+      for (const dx of [0, t.width || 0]) { const [x, y] = vp1.convertToViewportPoint(t.transform[4] + dx, t.transform[5]); hits.push({ x, y }); } // תחילת המילה וסופה
+    }
+    if (hits.length >= 4) {
+      const xs = hits.map((p) => p.x), ys = hits.map((p) => p.y);
+      const pw = vp1.width, ph = vp1.height, mx = pw * 0.05, my = ph * 0.06;
+      const r = [Math.max(0, Math.min(...xs) - mx), Math.max(0, Math.min(...ys) - my), Math.min(pw, Math.max(...xs) + mx), Math.min(ph, Math.max(...ys) + my)];
+      if (r[2] - r[0] < pw * 0.45 && r[3] - r[1] < ph * 0.9) return r;
+    }
+  } catch { /* ignore */ }
+  return [vp1.width * 0.86, vp1.height * 0.45, vp1.width, vp1.height];
+}
+async function renderTitleBlock(it, maxW, maxH) {
+  const doc = await docFor(it.versionId);
+  const page = await doc.getPage(clamp(it.page || 1, 1, doc.numPages));
+  const vp1 = page.getViewport({ scale: 1, rotation: page.rotate || 0 });
+  const [x0, y0, x1, y1] = await titleBlockRect(it, page, vp1);
+  const k = Math.min(maxW / (x1 - x0), maxH / (y1 - y0), 8);
+  const W = Math.max(1, Math.round((x1 - x0) * k)), H = Math.max(1, Math.round((y1 - y0) * k));
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
+  await page.render({ canvasContext: x, viewport: page.getViewport({ scale: k, rotation: page.rotate || 0 }), transform: [1, 0, 0, 1, -x0 * k, -y0 * k] }).promise;
+  return c;
+}
+// קישור לחריג באפליקציה (נפתח על התוכנית, הגרסה והעמוד, עם החריג מסומן)
+const excUrl = (it) => location.origin + location.pathname + `#/p/${it.planId}?v=${it.versionId}&page=${it.page}&sel=${it.id}`;
 
 export async function buildReport(items, { title = tr('דוח חריגים'), onProgress = () => {} } = {}) {
   const { jpegsToPdf } = await import('./viewer-print.js');
@@ -212,7 +301,7 @@ export async function buildReport(items, { title = tr('דוח חריגים'), on
     x.fillText(`${dn(S.P.project?.name || '')} · ${new Date().toLocaleDateString(LOCALE)} · ${tr('עמוד {0} מתוך {1}', n, N)}`, TX, 58);
   };
   const toJpeg = async (c) => new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.88))).arrayBuffer());
-  const sorted = [...items];
+  const sorted = [...items], o = repOpt();
   const N = sorted.length + 1;
   // עמוד ראשון: טבלת סיכום
   {
@@ -220,6 +309,7 @@ export async function buildReport(items, { title = tr('דוח חריגים'), on
     let y = 130;
     x.fillStyle = '#111'; x.font = '700 26px system-ui, Arial, sans-serif'; x.fillText(tr('סיכום: {0} חריגים', sorted.length), TX, y); y += 50;
     x.font = '400 21px system-ui, Arial, sans-serif';
+    const links = [];
     for (const it of sorted) {
       if (y > PY - 80) { x.fillText('…', TX, y); break; }
       const e = it.exc, p = S.P.plans.get(it.planId), st = statusOf(e.status);
@@ -228,51 +318,68 @@ export async function buildReport(items, { title = tr('דוח חריגים'), on
       x.fillStyle = '#111';
       const line = `${e.title || tr('(ללא כותרת)')} — ${dn(p?.name || '')}${loc ? ' · ' + loc : ''}`;
       x.fillText(wrap(x, line, PX - M * 2 - 260)[0], rtl ? TX - 250 : TX + 250, y, PX - M * 2 - 260);
+      if (o.links) links.push({ x: M, y: y - 6, w: PX - M * 2, h: 36, url: excUrl(it) });
       y += 36; x.fillStyle = '#e0e0e0'; x.fillRect(M, y - 8, PX - M * 2, 1);
     }
-    pages.push({ jpeg: await toJpeg(c), W: PX, H: PY, wPt: A4.w, hPt: A4.h });
+    pages.push({ jpeg: await toJpeg(c), W: PX, H: PY, wPt: A4.w, hPt: A4.h, links });
   }
   for (let i = 0; i < sorted.length; i++) {
     const it = sorted[i], e = it.exc, p = S.P.plans.get(it.planId), v = S.P.versions.get(it.versionId), st = statusOf(e.status);
     onProgress(i / sorted.length, i + 1, sorted.length);
     const { c, x } = mk(); header(x, i + 2, N);
     let y = 120;
+    const imgs = [], links = [], HQ = 3; // תמונות קטנות נשמרות גם ברזולוציה גבוהה (חדות בהגדלה ב-PDF)
+    const hq = async (cv, dx, dy) => { const w = cv.width / HQ, hh = cv.height / HQ; x.drawImage(cv, dx, dy, w, hh); imgs.push({ jpeg: await toJpeg(cv), W: cv.width, H: cv.height, x: dx, y: dy, w, h: hh }); };
+    let tb = null, RW = 0;
+    if (o.tb) {
+      try { tb = await renderTitleBlock(it, 300 * HQ, 330 * HQ); RW = tb.width / HQ + 24; } catch (err) { console.warn('exc title block', err); }
+    }
     x.fillStyle = st[2]; x.font = '700 24px system-ui, Arial, sans-serif';
     const chip = st[1], cw = x.measureText(chip).width + 28;
     x.fillRect(rtl ? M : PX - M - cw, y, cw, 40); x.fillStyle = '#fff'; x.textAlign = 'center'; x.fillText(chip, rtl ? M + cw / 2 : PX - M - cw / 2, y + 8); x.textAlign = rtl ? 'right' : 'left';
     x.fillStyle = '#111'; x.font = '700 32px system-ui, Arial, sans-serif';
-    for (const ln of wrap(x, `${tr('חריג')} #${e.no || '?'}${e.title ? ' – ' + e.title : ''}`, PX - M * 2 - cw - 20).slice(0, 2)) { x.fillText(ln, TX, y); y += 42; }
+    for (const ln of wrap(x, `${tr('חריג')} #${e.no || '?'}${e.title ? ' – ' + e.title : ''}`, PX - M * 2 - Math.max(cw + 20, RW)).slice(0, 2)) { x.fillText(ln, TX, y); y += 42; }
+    let tbBottom = 0;
+    if (tb) {
+      const tx = rtl ? M : PX - M - tb.width / HQ, ty = 172;
+      await hq(tb, tx, ty); x.strokeStyle = '#1c3d73'; x.lineWidth = 2; x.strokeRect(tx, ty, tb.width / HQ, tb.height / HQ);
+      tbBottom = ty + tb.height / HQ; tb.width = tb.height = 0;
+    }
     y += 6;
     x.font = '400 22px system-ui, Arial, sans-serif';
     const kv = [
       [tr('תוכנית'), `${dn(p?.name || '')}${v ? '  ·  V' + S.verNo(v) + ' (' + fmtDate(v.date) + ')' : ''}  ·  ${tr('עמוד {0}', it.page)}`],
-      [tr('מיקום'), p ? S.planPathText(p) : ''],
+      [tr('מיקום באפליקציה'), p ? S.planPathText(p) : ''],
       ...(e.fields || []).filter((f) => f.v && f.k !== tr('תוכנית')).map((f) => [f.k || '', f.v]),
       [tr('נוצר'), [e.created ? fmtDate(e.created) : '', await nameOfOwner(it.ownerId)].filter(Boolean).join(' · ')],
     ].filter((r) => r[1]);
     for (const [k, val] of kv) {
       x.fillStyle = '#555'; x.fillText(k + ':', TX, y);
-      x.fillStyle = '#111'; const lines = wrap(x, val, PX - M * 2 - 200);
+      x.fillStyle = '#111'; const lines = wrap(x, val, PX - M * 2 - 200 - RW);
       lines.slice(0, 2).forEach((ln, j) => x.fillText(ln, rtl ? TX - 190 : TX + 190, y + j * 30));
       y += 30 * Math.min(2, lines.length) + 4;
     }
     if (e.desc) {
       y += 6; x.fillStyle = '#555'; x.fillText(tr('תיאור') + ':', TX, y); y += 30; x.fillStyle = '#111';
-      for (const ln of wrap(x, e.desc, PX - M * 2).slice(0, 6)) { x.fillText(ln, TX, y); y += 30; }
+      for (const ln of wrap(x, e.desc, PX - M * 2 - RW).slice(0, 6)) { x.fillText(ln, TX, y); y += 30; }
     }
-    y += 12;
+    y = Math.max(y, tbBottom) + 12;
     // תמונות: הגדלה סביב החריג + מבט כללי על העמוד
     const room = PY - y - 60, ovW = 360;
     try {
       const crop = await renderCrop(it, { maxW: PX - M * 2, maxH: Math.max(300, room - 20), others: sorted });
       x.drawImage(crop, (PX - crop.width) / 2, y); x.strokeStyle = '#999'; x.lineWidth = 2; x.strokeRect((PX - crop.width) / 2, y, crop.width, crop.height);
-      const ov = await renderCrop(it, { maxW: ovW, maxH: ovW, overview: true });
-      const ox = rtl ? M : PX - M - ov.width, oy = y + crop.height - ov.height;
-      x.fillStyle = '#fff'; x.fillRect(ox - 6, oy - 6, ov.width + 12, ov.height + 12);
-      x.drawImage(ov, ox, oy); x.strokeStyle = '#1c3d73'; x.lineWidth = 3; x.strokeRect(ox, oy, ov.width, ov.height);
-      crop.width = crop.height = 0; ov.width = ov.height = 0;
+      if (o.links) links.push({ x: (PX - crop.width) / 2, y, w: crop.width, h: crop.height, url: excUrl(it) }, { x: M, y: 112, w: PX - M * 2, h: 56, url: excUrl(it) });
+      if (o.ov) {
+        const ov = await renderCrop(it, { maxW: ovW * HQ, maxH: ovW * HQ, overview: true });
+        const ow = ov.width / HQ, oh = ov.height / HQ, ox = rtl ? M : PX - M - ow, oy = y + crop.height - oh;
+        x.fillStyle = '#fff'; x.fillRect(ox - 6, oy - 6, ow + 12, oh + 12);
+        await hq(ov, ox, oy); x.strokeStyle = '#1c3d73'; x.lineWidth = 3; x.strokeRect(ox, oy, ow, oh);
+        ov.width = ov.height = 0;
+      }
+      crop.width = crop.height = 0;
     } catch (err) { console.warn('exc crop', err); x.fillStyle = '#c62828'; x.fillText(tr('לא ניתן להציג את התוכנית (הקובץ לא הורד למכשיר?)'), TX, y); }
-    pages.push({ jpeg: await toJpeg(c), W: PX, H: PY, wPt: A4.w, hPt: A4.h });
+    pages.push({ jpeg: await toJpeg(c), W: PX, H: PY, wPt: A4.w, hPt: A4.h, imgs, links });
     c.width = c.height = 0;
   }
   return jpegsToPdf(pages);
@@ -280,7 +387,7 @@ export async function buildReport(items, { title = tr('דוח חריגים'), on
 
 export function buildCsv(items) {
   const keys = []; items.forEach((it) => (it.exc.fields || []).forEach((f) => { if (f.k && !keys.includes(f.k)) keys.push(f.k); }));
-  const head = ['#', tr('כותרת'), tr('סטטוס'), tr('תיאור'), tr('תוכנית'), tr('גרסה'), tr('עמוד'), tr('מיקום'), ...keys, tr('נוצר')];
+  const head = ['#', tr('כותרת'), tr('סטטוס'), tr('תיאור'), tr('תוכנית'), tr('גרסה'), tr('עמוד'), tr('מיקום באפליקציה'), ...keys, tr('נוצר')];
   const q = (s) => '"' + String(s ?? '').replace(/"/g, '""') + '"';
   const rows = items.map((it) => {
     const e = it.exc, p = S.P.plans.get(it.planId), v = S.P.versions.get(it.versionId);
@@ -428,6 +535,7 @@ export async function exceptionsScreen({ planId = null } = {}) {
         h('button', { class: 'btn sm', onclick: () => exportExc(selected(), 'print') }, icon('print', 16), tr('הדפס')),
         h('button', { class: 'btn sm', onclick: () => exportExc(selected(), 'pdf') }, icon('download', 16), 'PDF'),
         h('button', { class: 'btn sm', onclick: () => exportExc(selected(), 'csv') }, icon('download', 16), tr('אקסל')),
+        h('button', { class: 'btn sm', title: tr('הגדרות דוח חריגים'), onclick: () => reportOptions() }, icon('settings', 16), tr('הגדרות דוח')),
         ...(edit ? [
           h('button', { class: 'btn sm', onclick: () => bulkStatus(selected()) }, tr('שנה סטטוס')),
           h('button', { class: 'btn sm', onclick: () => moveVersion(selected()) }, icon('swap', 16), tr('העבר לגרסה')),

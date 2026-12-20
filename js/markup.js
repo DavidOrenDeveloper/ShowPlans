@@ -1,4 +1,5 @@
 import { t as tr, LOCALE } from './i18n.js';
+import { excStColor } from './prefs.js';
 // סימונים, מדידות וקישורים: ציור SVG, גיאומטריה ובדיקת פגיעה.
 // כל הקואורדינטות ביחידות של עמוד ה-PDF (נקודות, 1/72 אינץ') – בלתי תלויות בזום.
 
@@ -319,18 +320,20 @@ function label(text, x, y, fs, { anchor = 'middle', fill = '#111', rtl = false }
   return t;
 }
 
-// חריג (exceptions.js): צבע התווית לפי הסטטוס
-const EXC_ST = { open: '#e65100', sent: '#1565c0', approved: '#2e7d32', rejected: '#c62828', done: '#6a1b9a' };
+// חריג (exceptions.js): מלבן מקווקו (קו, מילוי ושקיפות לפי העיצוב של הפריט) + תווית (אפשר להסתיר, גודל וצבע לבחירה; ברירת מחדל: צבע הסטטוס)
 function drawExc(g, it, r, w) {
-  const col = it.color || '#d50000', e = it.exc || {};
-  g.append(svg('rect', { x: r.x0, y: r.y0, width: r.x1 - r.x0, height: r.y1 - r.y0, fill: col, 'fill-opacity': 0.07, stroke: col, 'stroke-width': w, 'stroke-dasharray': `${w * 4} ${w * 2.2}`, 'stroke-linejoin': 'round' }));
+  const col = isNoStroke(it) ? 'none' : it.color, e = it.exc || {}, op = it.op == null ? 1 : it.op;
+  const fill = it.fill === undefined ? (col === 'none' ? '#d50000' : col) : hasFill(it) ? it.fill : 'none'; // פריט ישן (בלי fill): גוון קל בצבע הקו
+  const fOp = it.fill === undefined ? 0.07 : it.fillOp == null ? 0.3 : it.fillOp;
+  g.append(svg('rect', { x: r.x0, y: r.y0, width: r.x1 - r.x0, height: r.y1 - r.y0, fill, 'fill-opacity': fOp, stroke: col, 'stroke-width': col === 'none' ? 0 : w, 'stroke-opacity': op, 'stroke-dasharray': `${w * 4} ${w * 2.2}`, 'stroke-linejoin': 'round' }));
+  if (it.lbl === false) return;
   const fs = it.fontSize || w * 6;
   const t0 = String(e.title || '').trim();
   const txt = '#' + (e.no || '?') + (t0 ? ' ' + (t0.length > 30 ? t0.slice(0, 30) + '…' : t0) : '');
   const tw = fs * 0.58 * txt.length + fs * 0.8, th = fs * 1.45;
   const y = r.y0 - th - w * 0.5 < 0 ? r.y1 + w * 0.5 : r.y0 - th - w * 0.5;
-  g.append(svg('rect', { x: r.x0 - w * 0.5, y, width: tw, height: th, rx: fs * 0.25, fill: EXC_ST[e.status] || EXC_ST.open, opacity: 0.95 }));
-  const t = svg('text', { x: r.x0 - w * 0.5 + fs * 0.4, y: y + th * 0.72, 'font-size': fs, fill: '#fff', 'font-weight': 700, 'font-family': 'system-ui, Arial, sans-serif', direction: 'ltr', 'unicode-bidi': 'plaintext' });
+  g.append(svg('rect', { x: r.x0 - w * 0.5, y, width: tw, height: th, rx: fs * 0.25, fill: it.lcolor || excStColor(e.status), opacity: 0.95 * op }));
+  const t = svg('text', { x: r.x0 - w * 0.5 + fs * 0.4, y: y + th * 0.72, 'font-size': fs, fill: '#fff', 'fill-opacity': op, 'font-weight': 700, 'font-family': 'system-ui, Arial, sans-serif', direction: 'ltr', 'unicode-bidi': 'plaintext' });
   t.textContent = txt;
   g.append(t);
 }

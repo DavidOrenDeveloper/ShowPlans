@@ -8,6 +8,7 @@ import { bi } from './print-layout.js';
 import { svg } from './markup.js';
 import { prefs } from './prefs.js';
 import { capScale, MAX_PX } from './viewer-print.js';
+import { canExc, setTitleBlock } from './exceptions.js';
 
 const HANDLES = ['tl', 't', 'tr', 'r', 'br', 'b', 'bl', 'l'];
 
@@ -100,9 +101,88 @@ export function installArea(V) {
       bar.replaceChildren(
         b('image', tr('שמור כתמונה'), () => this.saveImageDialog(), 'main'),
         b('print', tr('הדפס אזור'), () => this.printDialog({ region: true })),
+        ...(canExc() ? [b('flag', tr('טבלת כותרת לדוח'), () => this.regionAsTitleBlock())] : []),
         b('crop', tr('אזור חדש'), () => { this.clearRegion(); }),
         h('button', { class: 'icon-btn', 'aria-label': tr('סגור'), onclick: () => { this.clearRegion(); this.setTool('pan'); } }, icon('x', 18)));
       bar.classList.remove('hidden');
+    },
+
+    // האזור המסומן = טבלת הכותרת של התוכנית (החלון הקטן בדוח החריגים): לתוכנית הזו או כברירת מחדל לכל התוכניות
+    async regionAsTitleBlock() {
+      if (!this.region) return;
+      const r = this.regionNorm(), a = this.d2o(r.x0, r.y0), b = this.d2o(r.x1, r.y1);
+      const [ow, oh] = this.rot % 180 ? [this.ph, this.pw] : [this.pw, this.ph];
+      const rect = [Math.min(a.x, b.x) / ow, Math.min(a.y, b.y) / oh, Math.max(a.x, b.x) / ow, Math.max(a.y, b.y) / oh];
+      const v = await UI.modal({ title: tr('טבלת כותרת לדוח חריגים'), body: h('p', {}, tr('האזור המסומן יוצג בדוח החריגים כחלון קטן עם פרטי התוכנית (יועץ, סטטוס, מס׳ גליון, תאריך…).')),
+        buttons: [{ text: tr('ביטול'), value: null }, { text: tr('ברירת מחדל לכל התוכניות'), value: 'all' }, { text: tr('לתוכנית הזו'), kind: 'primary', value: 'plan' }] });
+      if (!v) return;
+      setTitleBlock(this.planId, rect, v === 'all');
+      UI.toast(v === 'all' ? tr('נשמר כברירת מחדל לכל התוכניות') : tr('נשמר לתוכנית הזו'));
+    },
+
+    // תצוגה מקדימה של האזור: גלגלת / Ctrl+גלגלת / צביטה / כפתורים = זום, גרירה = הזזה. אחרי כל שינוי הקטע הנראה מצויר מחדש מהקובץ (חד)
+    regionPreview(r, getLayers, onZoom) {
+      const wPt = r.x1 - r.x0, hPt = r.y1 - r.y0, dpr = this.dpr || 1;
+      const PW = Math.max(240, Math.min(620, window.innerWidth - 70)), PH = Math.max(180, Math.min(360, Math.round(window.innerHeight * 0.38)));
+      const cv = h('canvas', { width: Math.round(PW * dpr), height: Math.round(PH * dpr), style: { width: PW + 'px', height: PH + 'px', display: 'block' } });
+      const box = h('div', { class: 'rg-pv', style: { width: PW + 'px', height: PH + 'px', overflow: 'hidden', background: '#9e9e9e', touchAction: 'none', cursor: 'grab', borderRadius: '6px', maxWidth: '100%' } }, cv);
+      const ctx = cv.getContext('2d');
+      const zFit = Math.min(PW / wPt, PH / hPt);
+      const st = { z: zFit, ox: r.x0, oy: r.y0, last: null, tok: 0, dead: false, t: 0 };
+      const zMax = Math.max(zFit, capScale(1000, wPt, hPt, MAX_PX) / dpr);
+      const clampV = () => {
+        st.z = clamp(st.z, zFit, zMax);
+        const vw = PW / st.z, vh = PH / st.z;
+        st.ox = vw >= wPt ? r.x0 - (vw - wPt) / 2 : clamp(st.ox, r.x0, r.x1 - vw);
+        st.oy = vh >= hPt ? r.y0 - (vh - hPt) / 2 : clamp(st.oy, r.y0, r.y1 - vh);
+      };
+      const paint = () => {
+        ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#9e9e9e'; ctx.fillRect(0, 0, cv.width, cv.height);
+        const k = st.z * dpr;
+        ctx.fillStyle = '#fff'; ctx.fillRect((r.x0 - st.ox) * k, (r.y0 - st.oy) * k, wPt * k, hPt * k);
+        const L = st.last;
+        if (L) ctx.drawImage(L.canvas, (L.rect.x0 - st.ox) * k, (L.rect.y0 - st.oy) * k, (L.rect.x1 - L.rect.x0) * k, (L.rect.y1 - L.rect.y0) * k);
+      };
+      const render = async () => {
+        if (st.dead) return;
+        const tok = ++st.tok, k = st.z * dpr;
+        const vis = { x0: Math.max(r.x0, st.ox), y0: Math.max(r.y0, st.oy), x1: Math.min(r.x1, st.ox + PW / st.z), y1: Math.min(r.y1, st.oy + PH / st.z) };
+        if (vis.x1 <= vis.x0 || vis.y1 <= vis.y0) return;
+        try {
+          const res = await this.renderRectCanvas({ rect: vis, k, layers: getLayers(), fixed: true });
+          if (tok !== st.tok || st.dead) { res.canvas.width = res.canvas.height = 0; return; }
+          if (st.last) st.last.canvas.width = st.last.canvas.height = 0;
+          st.last = { canvas: res.canvas, rect: vis };
+          paint();
+        } catch (e) { console.warn('region preview', e); }
+      };
+      const changed = (user = true) => { clampV(); paint(); clearTimeout(st.t); st.t = setTimeout(render, 160); if (user) onZoom(st.z * dpr); zl.textContent = Math.round((st.z / zFit) * 100) + '%'; };
+      const zoomAt = (f, px, py) => { const z0 = st.z; st.z = clamp(st.z * f, zFit, zMax); const ax = st.ox + px / z0, ay = st.oy + py / z0; st.ox = ax - px / st.z; st.oy = ay - py / st.z; changed(); };
+      box.addEventListener('wheel', (e) => { e.preventDefault(); e.stopPropagation(); const b = box.getBoundingClientRect(); zoomAt(Math.exp(-clamp(e.deltaY * (e.deltaMode ? 16 : 1), -120, 120) * 0.0016), e.clientX - b.left, e.clientY - b.top); }, { passive: false });
+      const ptrs = new Map(); let pinch = null;
+      box.addEventListener('pointerdown', (e) => { box.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) }; } });
+      box.addEventListener('pointermove', (e) => {
+        const p0 = ptrs.get(e.pointerId); if (!p0) return;
+        const b = box.getBoundingClientRect();
+        if (ptrs.size === 2 && pinch) {
+          ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          const [a, c] = [...ptrs.values()], d = Math.hypot(a.x - c.x, a.y - c.y);
+          if (pinch.d > 0) zoomAt(d / pinch.d, (a.x + c.x) / 2 - b.left, (a.y + c.y) / 2 - b.top);
+          pinch.d = d; return;
+        }
+        st.ox -= (e.clientX - p0.x) / st.z; st.oy -= (e.clientY - p0.y) / st.z;
+        ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); changed(false);
+      });
+      const up = (e) => { ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null; };
+      box.addEventListener('pointerup', up); box.addEventListener('pointercancel', up);
+      const zl = h('b', { class: 'st-v' });
+      const bar = h('div', { class: 'row wrap' },
+        h('button', { type: 'button', class: 'icon-btn sm', 'aria-label': tr('הקטן'), onclick: () => zoomAt(1 / 1.5, PW / 2, PH / 2) }, icon('minus', 16)), zl,
+        h('button', { type: 'button', class: 'icon-btn sm', 'aria-label': tr('הגדל'), onclick: () => zoomAt(1.5, PW / 2, PH / 2) }, icon('plus', 16)),
+        h('button', { type: 'button', class: 'btn sm', onclick: () => { st.z = zFit; changed(); } }, tr('כל האזור')),
+        h('small', { class: 'hint' }, tr('גלגלת / צביטה = זום · גרירה = הזזה')));
+      clampV(); changed(false); render();
+      return { el: h('div', { class: 'stack' }, box, bar), k: () => st.z * dpr, refresh: () => render(), close: () => { st.dead = true; clearTimeout(st.t); if (st.last) st.last.canvas.width = st.last.canvas.height = 0; } };
     },
 
     // ---------- שמירת האזור כתמונה ----------
@@ -110,7 +190,7 @@ export function installArea(V) {
       if (!this.region || !this.page) return;
       const r = this.regionNorm(), wPt = r.x1 - r.x0, hPt = r.y1 - r.y0;
       const kScreen = Math.max(this.scale * this.dpr, 2);
-      const opts = [['screen', bi('כמו שנראה עכשיו במסך (מומלץ אחרי התקרבות)', 'As currently shown on screen (recommended after zooming)'), kScreen], ['high', bi('גבוהה (300 DPI)', 'High (300 DPI)'), 300 / 72], ['max', bi('מקסימלית (מוגבלת בזיכרון המכשיר)', 'Maximum (limited by device memory)'), 1000]];
+      const opts = [['pv', tr('לפי התצוגה המקדימה (התקרבו בה עד שהאיכות מספיקה; לפחות כמו במסך)'), 1], ['screen', bi('כמו שנראה עכשיו במסך (מומלץ אחרי התקרבות)', 'As currently shown on screen (recommended after zooming)'), kScreen], ['high', bi('גבוהה (300 DPI)', 'High (300 DPI)'), 300 / 72], ['max', bi('מקסימלית (מוגבלת בזיכרון המכשיר)', 'Maximum (limited by device memory)'), 1000]];
       const sel = h('select', {}, opts.map(([v, t]) => h('option', { value: v }, t)));
       const fmt = h('select', {}, h('option', { value: 'png' }, bi('PNG (חד, מומלץ לתוכניות)', 'PNG (sharp, recommended for plans)')), h('option', { value: 'jpg' }, bi('JPG (קובץ קטן יותר)', 'JPG (smaller file)')));
       const baseName = tr('{0}_עמוד{1}_אזור', safeName(this.plan.name), this.pageNum);
@@ -119,16 +199,21 @@ export function installArea(V) {
       const mk = (label, on) => { const cb = h('input', { type: 'checkbox', checked: on }); return { cb, el: h('label', { class: 'check' }, cb, label) }; };
       const cMk = mk(bi('סימונים וטקסטים שלי', 'My markups and text'), prefs.show.markups !== false), cMs = mk(bi('מדידות', 'Measurements'), prefs.show.measurements !== false), cLn = mk(bi('קישורים', 'Links'), false);
       const cCmp = this.cmp && this.layerB.page ? mk(bi('כולל הדגשת ההשוואה', 'Include comparison highlights'), true) : null;
-      const kOf = () => { const base = opts.find((o) => o[0] === sel.value)[2]; return capScale(base, wPt, hPt, MAX_PX); };
-      const upd = () => { const k = kOf(); info.textContent = bi('גודל התמונה: {0}×{1} פיקסלים', 'Image size: {0}×{1} pixels').replace('{0}', Math.round(wPt * k)).replace('{1}', Math.round(hPt * k)); };
+      const layersNow = () => ({ markups: cMk.cb.checked, measurements: cMs.cb.checked, links: cLn.cb.checked });
+      const pv = this.regionPreview(r, layersNow, () => { sel.value = 'pv'; upd(); });
+      [cMk, cMs, cLn].forEach((c) => c.cb.addEventListener('change', () => pv.refresh()));
+      const kOf = () => { const base = sel.value === 'pv' ? Math.max(kScreen, pv.k()) : opts.find((o) => o[0] === sel.value)[2]; return capScale(base, wPt, hPt, MAX_PX); };
+      const upd = () => { const k = kOf(); info.textContent = bi('גודל התמונה: {0}×{1} פיקסלים', 'Image size: {0}×{1} pixels').replaceAll('{0}', Math.round(wPt * k)).replaceAll('{1}', Math.round(hPt * k)); };
       sel.onchange = upd; upd();
-      const body = h('div', { class: 'form' },
+      const body = h('div', { class: 'form' }, pv.el,
         h('label', {}, bi('שם הקובץ', 'File name')), nameIn,
         h('label', {}, bi('איכות / רזולוציה', 'Quality / resolution')), sel, info,
         h('label', {}, bi('פורמט', 'Format')), fmt, cMk.el, cMs.el, cLn.el, cCmp ? cCmp.el : null,
         h('p', { class: 'hint' }, canPickSave() ? bi('בלחיצה על "שמור" תיפתח בחירת תיקייה ושם לקובץ.', 'Clicking “Save” opens a dialog to choose the folder and file name.') : bi('בדפדפן הזה הקובץ יורד לתיקיית ההורדות עם השם שבחרתם (אפשר לשתף ולבחור יעד דרך "שתף").', 'In this browser the file goes to your downloads folder with the name above (use “Share” to pick a destination).')),
         h('p', { class: 'hint' }, bi('התמונה נוצרת מחדש מהקובץ המקורי ברזולוציה הנבחרת, כך שגם באזור גדול הקווים והטקסט נשארים חדים.', 'The image is re-rendered from the original file at the chosen resolution, so lines and text stay sharp.')));
-      const act = await UI.modal({ title: bi('שמירת האזור כתמונה', 'Save area as image'), body, buttons: [{ text: bi('ביטול', 'Cancel'), value: null }, { text: bi('שתף', 'Share'), icon: 'share', value: 'share' }, { text: bi('שמור', 'Save'), kind: 'primary', icon: 'download', value: 'save' }] });
+      const act = await UI.modal({ title: bi('שמירת האזור כתמונה', 'Save area as image'), body, wide: true, buttons: [{ text: bi('ביטול', 'Cancel'), value: null }, { text: bi('שתף', 'Share'), icon: 'share', value: 'share' }, { text: bi('שמור', 'Save'), kind: 'primary', icon: 'download', value: 'save' }] });
+      const kFinal = kOf();
+      pv.close();
       if (!act) return;
       const isPng = fmt.value === 'png';
       const name = (safeName(nameIn.value.replace(/\.(png|jpe?g)$/i, '')) || baseName) + (isPng ? '.png' : '.jpg');
@@ -139,7 +224,7 @@ export function installArea(V) {
       }
       const pb = UI.progressBox(tr('יוצר תמונה…'));
       try {
-        const k = kOf(), layers = { markups: cMk.cb.checked, measurements: cMs.cb.checked, links: cLn.cb.checked };
+        const k = kFinal, layers = { markups: cMk.cb.checked, measurements: cMs.cb.checked, links: cLn.cb.checked };
         let canvas;
         pb.set(tr('מצייר את האזור…'), 0.4);
         if (cCmp && cCmp.cb.checked) {

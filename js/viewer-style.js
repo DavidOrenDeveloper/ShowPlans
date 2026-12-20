@@ -54,6 +54,9 @@ export function installStyle(V) {
           case 'op': return sel.op == null ? 1 : sel.op;
           case 'width': return wRound(sel.width * this.refScale()); // עובי ביחס לתוכנית (לא לזום הנוכחי)
           case 'size': return sel.fontSize;
+          case 'lbl': return sel.lbl !== false;
+          case 'lsize': return wRound((sel.fontSize || sel.width * 6) * this.refScale());
+          case 'lcolor': return sel.lcolor || null;
           case 'bg': return sel.bg || null;
           case 'bgOp': return sel.bgOp == null ? 1 : sel.bgOp;
           case 'bold': case 'italic': case 'underline': case 'strike': return allFm(sel, FM[key]);
@@ -86,6 +89,9 @@ export function installStyle(V) {
             case 'op': it.op = val; break;
             case 'width': it.width = val / this.refScale(); break;
             case 'size': it.fontSize = val; break;
+            case 'lbl': if (val) delete it.lbl; else it.lbl = false; break;
+            case 'lsize': it.fontSize = val / this.refScale(); break;
+            case 'lcolor': if (val) it.lcolor = val; else delete it.lcolor; break;
             case 'bg': if (val) it.bg = val; else delete it.bg; break;
             case 'bgOp': it.bgOp = val; break;
             case 'bold': case 'italic': case 'underline': case 'strike': setAllFm(it, FM[key], !!val); break;
@@ -93,6 +99,12 @@ export function installStyle(V) {
           }
         };
         if (live) this.liveEdit(mut); else this.modifySelected(mut);
+        if (sel.exc) { // חריג: העיצוב שנבחר נשמר לחריגים הבאים
+          const ref = this.refScale();
+          prefs.excStyle = { color: sel.color, w: sel.width * ref, op: sel.op, fill: sel.fill === undefined ? null : sel.fill, fillOp: sel.fillOp, lbl: sel.lbl !== false, ls: (sel.fontSize || sel.width * 6) * ref, lcolor: sel.lcolor || null };
+          savePrefs();
+          return;
+        }
         if (prefs.keep) this.keepStyle(key, val);
         return;
       }
@@ -602,7 +614,7 @@ export function installStyle(V) {
         row.push(this.customColor('color'));
         if (kind === 'shape') {
           WIDTHS.forEach((w) => {
-            const on = sel ? Math.abs(this.getStyle('width') - w) < 0.6 : prefs.w === w;
+            const on = sel ? Math.abs(this.getStyle('width') - w) < w * 0.2 : prefs.w === w;
             row.push(h('button', { class: 'wd' + (on ? ' on' : ''), 'aria-label': tr('עובי קו'), onclick: () => this.setStyle('width', w) }, h('i', { style: { height: w + 'px' } })));
           });
           if (sel ? canFill(sel) : (type === 'rect' || type === 'ellipse')) {
@@ -733,6 +745,12 @@ export function installStyle(V) {
         body.push(sec(fillable ? tr('קו מסביב') : tr('צבע'), this.colorRow('color', { none: fillable }),
           this.slider(tr('שקיפות קו'), 'op', { min: 0.05, max: 1, step: 0.05, fmt: pct }),
           this.logSlider(tr('עובי'), { min: 0.1, max: 100, get: () => this.getStyle('width'), set: (v, live) => this.setStyle('width', v, live) })),
+          ...(sel && sel.exc ? [sec(tr('תווית החריג (מספר וכותרת)'),
+            h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: this.getStyle('lbl'), onchange: (e) => this.setStyle('lbl', e.target.checked) }), tr('הצג את התווית על התוכנית')),
+            this.logSlider(tr('גודל'), { min: 1, max: 200, get: () => this.getStyle('lsize'), set: (v, live) => this.setStyle('lsize', v, live) }),
+            h('div', { class: 'st-row' }, h('span', { class: 'st-l' }, tr('צבע')),
+              h('button', { class: 'btn sm' + (this.getStyle('lcolor') ? '' : ' primary'), onclick: () => this.setStyle('lcolor', null) }, tr('לפי הסטטוס')),
+              ...['#e53935', '#fb8c00', '#43a047', '#1e88e5', '#111111'].map((c) => this.swatch(c, this.getStyle('lcolor') === c, () => this.setStyle('lcolor', c))), this.customColor('lcolor')))] : []),
           ...(this.endsCtx() ? [sec(tr('קצוות הקו'), h('div', { class: 'st-row' }, h('span', { class: 'st-l' }, tr('התחלה')), ...this.endOpts(0)), h('div', { class: 'st-row' }, h('span', { class: 'st-l' }, tr('סוף')), ...this.endOpts(1)))] : []));
       } else if (kind === 'hl') {
         body.push(sec(tr('הדגשה'), this.colorRow('color'), this.slider(tr('שקיפות'), 'fillOp', { min: 0.05, max: 1, step: 0.05, fmt: pct })));

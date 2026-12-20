@@ -1,6 +1,6 @@
 // העדפות ה-Viewer (נשמרות במכשיר): צבעים, עובי, מילוי, שקיפות וכו'
 export const COLORS = ['#e53935', '#fb8c00', '#fdd835', '#43a047', '#1e88e5', '#111111'];
-export const WIDTHS = [2, 3, 5, 8];
+export const WIDTHS = [0.5, 1, 2, 3, 5, 8];
 
 const saved = (() => { try { return JSON.parse(localStorage.getItem('vprefs') || '{}'); } catch { return {}; } })();
 export const prefs = Object.assign({
@@ -12,3 +12,10 @@ export const prefs = Object.assign({
 }, saved);
 prefs.show = Object.assign({ markups: true, measurements: true, links: true }, prefs.show || {});
 export const savePrefs = () => { try { localStorage.setItem('vprefs', JSON.stringify(prefs)); } catch { /* ignore */ } };
+
+// סטטוסים של חריגים: [מפתח, שם, צבע]. null = ברירת המחדל (exceptions.js). המשתמש יכול להוסיף, לשנות ולמחוק
+export const EXC_ST_DEF = [['open', '#e65100'], ['sent', '#1565c0'], ['approved', '#2e7d32'], ['rejected', '#c62828'], ['done', '#6a1b9a']];
+export function excStColor(k) {
+  const L = Array.isArray(prefs.excSt) && prefs.excSt.length ? prefs.excSt : EXC_ST_DEF.map(([a, c]) => [a, '', c]);
+  return (L.find((s) => s[0] === k) || L[0])[2];
+}
