@@ -932,3 +932,12 @@ body.sync-bar-on .fab { bottom: calc(16px + var(--safe-b)); }
 @media (max-width: 600px) { .cmp-head select { flex: 1 1 120px; min-width: 0; } .cmp-head select:first-of-type { flex-basis: 100%; } }
 @media (max-width: 600px) { .cmp-ur { font-size: 0; gap: 0; padding: 0 10px; } }
 .send-btn { white-space: normal; min-width: 0; }
+
+/* ---------- 1.34: רשימת הסימונים בתוך קבוצה ---------- */
+.grp-wrap { display: flex; flex-direction: column; gap: 4px; }
+.grp-exp { flex: none; color: var(--muted); }
+.grp-exp:disabled { opacity: .3; }
+.grp-row.open { border-color: var(--amber-d); }
+.gx-list { display: flex; flex-direction: column; gap: 4px; padding-inline-start: 18px; }
+.gx-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 2px 0 4px; }
+.gx-row .ml-t small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

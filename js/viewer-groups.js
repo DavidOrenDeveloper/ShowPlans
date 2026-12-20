@@ -14,6 +14,7 @@ const loadAll = () => { try { return JSON.parse(localStorage.getItem(KEY) || '{}
 const GROUPED = (it) => it && (it.layer === 'markups' || it.layer === 'measurements');
 const gOf = (it) => (it && it.grp) || '';
 const label = (g) => g || tr('ללא קבוצה');
+const TYPE_NAME = { pen: 'עט', line: 'קו', polyline: 'קו נקודות', arrow: 'חץ', rect: 'מלבן', ellipse: 'עיגול', text: 'טקסט', highlight: 'הדגשה', measure: 'מרחק', area: 'שטח', path: 'מסלול', circle: 'מעגל' };
 
 export function installGroups(V) {
   Object.assign(V.prototype, {
@@ -102,12 +103,14 @@ export function installGroups(V) {
       return r.name;
     },
     // משנה קבוצה לכמה פריטים יחד (to = שם / '' ללא קבוצה / null מחיקה). פעולה אחת לביטול (Ctrl+Z)
-    async grpRetag(items, to) {
+    grpRetag(items, to) { return this.grpEdit(items, to === null ? null : (x) => { if (to) x.grp = to; else delete x.grp; }); },
+    // שינוי כמה פריטים יחד (mut = פונקציה שמשנה עותק / null מחיקה). פעולה אחת לביטול
+    async grpEdit(items, mut) {
       const entries = [];
       for (const it of items) {
         if (!this.canEditItem(it)) continue;
         let after = null;
-        if (to !== null) { after = clone(it); if (to) after.grp = to; else delete after.grp; }
+        if (mut) { after = clone(it); mut(after); }
         entries.push({ before: clone(it), after });
       }
       for (const e of entries) await this.setItemState(e.before, e.after);
@@ -216,6 +219,8 @@ export function installGroups(V) {
 
     // ---------- לוח הקבוצות (בצד התוכנית, בלי להסתיר אותה) ----------
     grpPanel(close) {
+      this.gxOpen = this.gxOpen || new Set();
+      this.gxSel = this.gxSel || new Set();
       this.grpBox = h('div', { class: 'grp-list' });
       this.grpFoot = h('div', { class: 'grp-foot' });
       this._grpSig = '';
@@ -234,12 +239,15 @@ export function installGroups(V) {
         const on = !st.hidden.has(g), c = cnt.get(g) || { all: 0, page: 0 };
         const cb = h('input', { type: 'checkbox', checked: on, 'aria-label': tr('הצג את {0}', label(g)), onchange: () => this.grpSetVisible(g, cb.checked) });
         const meta = c.all ? (c.page !== c.all ? tr('{0} · {1} בעמוד הזה', c.all, c.page) : c.all === 1 ? tr('סימון אחד') : tr('{0} סימונים', c.all)) : tr('ריקה');
-        return h('div', { class: 'grp-row' + (on ? '' : ' off') + (g === act ? ' act' : '') + (g ? '' : ' none') },
+        const open = this.gxOpen.has(g);
+        const row = h('div', { class: 'grp-row' + (on ? '' : ' off') + (g === act ? ' act' : '') + (g ? '' : ' none') + (open ? ' open' : '') },
+          h('button', { class: 'icon-btn sm grp-exp', 'aria-expanded': open ? 'true' : 'false', 'aria-label': tr('רשימת הסימונים בקבוצה'), title: tr('רשימת הסימונים בקבוצה'), disabled: !c.all, onclick: () => { if (open) this.gxOpen.delete(g); else this.gxOpen.add(g); this.grpSync(true); } }, icon(open ? 'chevD' : (document.dir === 'rtl' ? 'chevL' : 'chevR'), 16)),
           h('label', { class: 'grp-vis' }, cb),
           h('button', { class: 'grp-name', title: on ? tr('לחצו להסתרה') : tr('לחצו להצגה'), onclick: () => this.grpSetVisible(g, !on) },
             h('b', {}, label(g)), h('small', {}, meta)),
           h('button', { class: 'icon-btn sm grp-act' + (g === act ? ' on' : ''), title: g === act ? tr('מסמנים בקבוצה הזו עכשיו') : tr('סמן מעכשיו בקבוצה הזו'), 'aria-label': tr('סמן בקבוצה הזו'), onclick: () => this.grpSetActive(g) }, icon('pen', 18)),
           h('button', { class: 'icon-btn sm', 'aria-label': tr('אפשרויות'), onclick: (e) => this.grpRowMenu(e.currentTarget, g, c.all) }, icon('more', 18)));
+        return open && c.all ? h('div', { class: 'grp-wrap' }, row, this.gxList(g)) : row;
       });
       this.grpBox.replaceChildren(...rows);
       const foot = [h('button', { class: 'btn primary', onclick: () => this.grpCreate() }, icon('plus', 18), tr('קבוצה חדשה'))];
@@ -248,6 +256,82 @@ export function installGroups(V) {
       if (this.grpNames().length === 1) foot.unshift(h('p', { class: 'hint' }, tr('עדיין אין קבוצות. צרו קבוצה (למשל "לוחות חשמל"), סמנו, ואחר כך צרו קבוצה נוספת ("שקעים"). כך כל סוג סימון על אותה תוכנית יוצג או יוסתר בנפרד.')));
       this.grpFoot.replaceChildren(...foot);
     },
+    // ---------- רשימת הסימונים בתוך קבוצה (נפתחת בחץ) ----------
+    // מספור לפי סדר היצירה בתוך הקבוצה; שם = תווית (title) אם יש, ותמיד גם סוג הסימון
+    gxMembers(g) {
+      return this.grpItems().filter((it) => gOf(it) === g).sort((a, b) => (a.created || 0) - (b.created || 0) || String(a.id).localeCompare(String(b.id)));
+    },
+    gxList(g) {
+      const list = this.gxMembers(g), ids = new Set(list.map((it) => it.id));
+      const sel = list.filter((it) => this.gxSel.has(it.id)), allOn = sel.length === list.length;
+      const allCb = h('input', { type: 'checkbox', checked: allOn, 'aria-label': tr('בחר הכל'), onchange: () => { for (const id of ids) { if (allCb.checked) this.gxSel.add(id); else this.gxSel.delete(id); } this.grpSync(true); } });
+      allCb.indeterminate = sel.length > 0 && !allOn;
+      const bar = h('div', { class: 'gx-bar' }, h('label', { class: 'chip-check' }, allCb, tr('בחר הכל ({0})', list.length)),
+        ...(sel.length ? [
+          h('button', { class: 'btn sm', onclick: () => this.gxRename(sel) }, icon('edit', 16), tr('שם…')),
+          h('button', { class: 'btn sm', onclick: () => this.gxMove(sel, g) }, icon('move', 16), tr('העבר…')),
+          h('button', { class: 'btn sm danger', onclick: () => this.gxDelete(sel) }, icon('trash', 16), tr('מחק')),
+        ] : [h('small', { class: 'hint-inline' }, tr('לחיצה על סימון מעבירה אליו בתוכנית'))]));
+      const rows = list.map((it, i) => {
+        const on = this.gxSel.has(it.id), type = tr(TYPE_NAME[it.type] || it.type);
+        const cb = h('input', { type: 'checkbox', checked: on, 'aria-label': tr('בחירה'), onclick: (e) => e.stopPropagation(), onchange: () => { if (cb.checked) this.gxSel.add(it.id); else this.gxSel.delete(it.id); this.grpSync(true); } });
+        const txt = it.type === 'text' ? String(it.text || '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+        const meta = [type, txt ? '"' + txt + '"' : '', this.numPages > 1 ? tr('עמוד {0}', it.page) : ''].filter(Boolean).join(' · ');
+        const ed = this.canEditItem(it) ? h('button', { class: 'icon-btn sm ml-ed', 'aria-label': tr('תווית לסימון'), title: tr('תווית לסימון'), onclick: (e) => { e.stopPropagation(); this.gxRename([it]); } }, icon('edit', 15)) : null;
+        const go = () => this.gxGo(it);
+        return h('div', { class: 'ml-row gx-row' + (this.selected?.id === it.id ? ' cur' : '') + (on ? ' sel' : ''), role: 'button', tabindex: 0, onclick: go, onkeydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) go(); } },
+          cb, h('span', { class: 'ml-no', style: { background: it.color || '#1f2933' } }, '#' + (i + 1)),
+          h('span', { class: 'ml-t' }, h('b', {}, it.title || type + ' ' + (i + 1)), h('small', {}, meta)), ed);
+      });
+      return h('div', { class: 'gx-list' }, bar, ...rows);
+    },
+    async gxGo(it) {
+      if (!this.grpOn(gOf(it))) { this.grpSt().hidden.delete(gOf(it)); this.grpChanged(); }
+      await this.measGo(it);
+    },
+    gxDone(r, n) {
+      for (const id of [...this.gxSel]) if (!this.items.markups.some((x) => x.id === id) && !this.items.measurements.some((x) => x.id === id)) this.gxSel.delete(id);
+      if (r.locked) UI.toast(tr('{0} סימונים של אחרים לא שונו (אין הרשאת עריכה)', r.locked), { type: 'error', ms: 4000 });
+      else if (n) UI.toast(n, { ms: 2000 });
+      this.grpSync(true);
+    },
+    // תווית (שם) לסימון אחד או לכמה. ריק = בלי תווית. אופציונלי: מספר רץ לפי הסדר ("דירה 1", "דירה 2"…)
+    async gxRename(list) {
+      const known = [...new Set(this.grpItems().map((x) => x.title).filter(Boolean))].sort(natural);
+      const cur = list.every((it) => (it.title || '') === (list[0].title || '')) ? list[0].title || '' : '';
+      const input = h('input', { type: 'text', value: cur, placeholder: tr('למשל: דירה 3, ממ"ד, חדר משאבות'), list: 'gx-names', enterKeyHint: 'done', maxLength: 80 });
+      const numCb = h('input', { type: 'checkbox' });
+      const body = h('div', { class: 'form' },
+        h('label', {}, list.length > 1 ? tr('תווית ל-{0} הסימונים הנבחרים', list.length) : tr('תווית לסימון')),
+        input, h('datalist', { id: 'gx-names' }, known.map((x) => h('option', { value: x }))),
+        list.length > 1 ? h('label', { class: 'chip-check' }, numCb, tr('הוסף מספר רץ לפי הסדר (1, 2, 3…)')) : null,
+        h('p', { class: 'hint' }, tr('תווית ריקה = בלי תווית (ברשימה יופיעו הסוג והמספר).')));
+      const fin = (mm) => mm.close({ v: input.value.trim(), num: numCb.checked });
+      const m = UI.openModal({ title: tr('תווית לסימון'), body, buttons: [{ text: tr('ביטול'), value: null }, { text: tr('שמור'), kind: 'primary', onClick: (mm) => { fin(mm); return false; } }] });
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); fin(m); } });
+      setTimeout(() => { input.focus(); input.select(); }, 50);
+      const r = await m.promise;
+      if (!r) return;
+      const sorted = [...list].sort((a, b) => (a.created || 0) - (b.created || 0) || String(a.id).localeCompare(String(b.id)));
+      const seq = new Map(sorted.map((it, i) => [it.id, i + 1]));
+      const res = await this.grpEdit(list, (x) => { const v = r.num && list.length > 1 ? (r.v ? r.v + ' ' : '') + seq.get(x.id) : r.v; if (v) x.title = v; else delete x.title; });
+      this.gxDone(res);
+    },
+    async gxMove(list, from) {
+      const to = await this.grpPickTarget(tr('להעביר {0} סימונים אל:', list.length), from);
+      if (to == null) return;
+      const snap = this.grpSnap(), res = await this.grpRetag(list, to);
+      for (const it of list) this.gxSel.delete(it.id);
+      this.grpSt().hidden.delete(to); this.gxOpen.add(to);
+      this.grpChanged(); this.grpRecord(res.entry, snap);
+      this.gxDone(res, tr('הועברו {0} סימונים אל "{1}"', res.done, label(to)));
+    },
+    async gxDelete(list) {
+      if (!(await UI.confirmBox(tr('למחוק {0} סימונים? אפשר לבטל עם "בטל".', list.length), { okText: tr('מחק'), danger: true }))) return;
+      const res = await this.grpEdit(list, null);
+      this.gxDone(res, tr('נמחקו {0} סימונים', res.done));
+    },
+
     grpRowMenu(anchor, g, n) {
       UI.menu(anchor, [
         { label: tr('הצג רק את הקבוצה הזו'), icon: 'eye', onClick: () => this.grpSolo(g) },
@@ -263,8 +347,9 @@ export function installGroups(V) {
     grpSync(force) {
       if (this.grpBtn) this.grpBtn.classList.toggle('filtered', this.grpFiltered());
       if (this.panelMode !== 'groups' || !this.grpBox || this.panel.classList.contains('hidden')) return;
-      const st = this.grpSt(), cnt = this.grpCounts();
-      const sig = JSON.stringify([this.grpNames(), [...st.hidden], this.grpActive(), [...cnt.entries()], this.canShareHere()]);
+      const st = this.grpSt(), cnt = this.grpCounts(), op = this.gxOpen || new Set();
+      const det = op.size ? [this.selected?.id, [...(this.gxSel || [])], this.numPages, this.grpItems().filter((it) => op.has(gOf(it))).map((it) => [it.id, gOf(it), it.title, it.type, it.page, it.text, it.color, this.canEditItem(it)])] : 0;
+      const sig = JSON.stringify([this.grpNames(), [...st.hidden], this.grpActive(), [...cnt.entries()], this.canShareHere(), [...op], det]);
       if (!force && sig === this._grpSig) return;
       this._grpSig = sig;
       this.grpPaint();

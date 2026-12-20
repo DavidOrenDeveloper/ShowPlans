@@ -267,7 +267,7 @@ export function installMeasList(V) {
       if (!cur) return;
       const b = bbox(cur.pts), c0 = this.o2d((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
       const a = this.o2d(b.x0, b.y0), z = this.o2d(b.x1, b.y1), wv = Math.abs(z.x - a.x) || 1, hv = Math.abs(z.y - a.y) || 1;
-      const fit = Math.min(this.vw / (wv * 1.6), this.H / (hv * 1.6));
+      const fit = wv < 4 && hv < 4 ? this.scale : Math.min(this.vw / (wv * 1.6), this.H / (hv * 1.6)); // נקודה בודדת (טקסט): בלי לקפוץ לזום מרבי
       const sc = clamp(Math.min(Math.max(this.scale, fit * 0.5), fit), this.minScale(), this.maxScale());
       this.setView(sc, this.vw / 2 - c0.x * sc, this.H / 2 - c0.y * sc);
       if (this.tool !== 'select') { this.tool = 'select'; this.updateToolUI(); }
