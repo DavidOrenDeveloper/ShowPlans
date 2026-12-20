@@ -12,12 +12,19 @@ function tintCanvas(ctx, x, y, w, hh, color) {
 }
 
 let COARSE = false; try { COARSE = matchMedia('(pointer: coarse)').matches; } catch { /* ignore */ }
-const MAX_DETAIL_PIXELS = COARSE ? 7e6 : 16e6; // בטלפון קנבס גדול מדי גורם לקריסת הדף
+// אייפון/אייפד: ספארי (וכל דפדפן באייפון, כולל דפדפנים בתוך וואטסאפ וכו') סוגר את הדף ("שוב ושוב אירעה בעיה") כשהזיכרון עובר סף נמוך בהרבה מאנדרואיד/מחשב.
+// לכן באייפון: קנבסים קטנים יותר, רזולוציית פירוט עד ×2, ותקרת חדות נמוכה יותר בזום עמוק. אחרי כל קריסה – רמת חיסכון גבוהה יותר (plans.lowmem, ראו app.js)
+export const IOS = (() => { try { return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); } catch { return false; } })();
+const lowMem = () => { try { return Math.min(3, parseInt(localStorage.getItem('plans.lowmem'), 10) || 0); } catch { return 0; } };
+const LM_LVL = IOS ? lowMem() : 0;
+const MAX_DETAIL_PIXELS = IOS ? [3.2e6, 2.4e6, 1.6e6, 1.2e6][LM_LVL] : COARSE ? 7e6 : 16e6; // בטלפון קנבס גדול מדי גורם לקריסת הדף
+const MAX_DETAIL_DPR = IOS ? (LM_LVL >= 2 ? 1.5 : 2) : Infinity;
 // "פירור" אבחוני: נשמר לפני רינדור כבד; אם הדף קורס, בפתיחה הבאה אפשר לראות מה קרה (ביומן התקלות)
 // תקרת רזולוציית רינדור (פיקסלי מכשיר לנקודת עמוד). בטלפון ברירת מחדל 64; אם הדף קרס באמצע רינדור – האפליקציה מורידה אותה אוטומטית (ראו app.js), כך שהזום נשאר מלא והחדות יורדת רק כמה שהמכשיר צריך
-export const safeK = () => { try { const v = parseFloat(localStorage.getItem('plans.safeK')); if (v > 0) return v; } catch { /* ignore */ } return COARSE ? 64 : Infinity; };
+export const safeK = () => { try { const v = parseFloat(localStorage.getItem('plans.safeK')); if (v > 0) return v; } catch { /* ignore */ } return IOS ? [24, 16, 12, 8][LM_LVL] : COARSE ? 64 : Infinity; };
 const crumb = (o) => { try { localStorage.setItem('plans.crumb', JSON.stringify({ ...o, t: Date.now() })); } catch { /* ignore */ } };
-const MAX_BASE_PIXELS = 14e6;
+const MAX_BASE_PIXELS = IOS ? [5e6, 4e6, 3e6, 2.2e6][LM_LVL] : 14e6;
+const BASE_SIDE = IOS ? 2600 : 3200; // צלע ארוכה מרבית של קנבס הבסיס
 
 
 
@@ -178,6 +185,8 @@ function fastCtx(real, cw, ch, cull = true) {
     stroke(...a) { const q = a[0]; if (q && typeof q === 'object') { if (pathVisible(q)) return real.stroke(q); return; } if (visible()) return real.stroke(); },
     fill(...a) { const q = a[0]; if (q && typeof q === 'object') { if (pathVisible(q)) return real.fill(...a); return; } if (visible()) return real.fill(...a); },
   };
+  // שחרור אריחי המילוי המשותפים מיד בסוף הרינדור (אחרת הם נשארים בזיכרון עד איסוף זבל – באייפון זה מצטבר בכל זום עד קריסה)
+  ov.__dispose = () => { for (const v of shared.values()) { try { v.width = 0; v.height = 0; } catch { /* ignore */ } } shared.clear(); };
   const bound = new Map();
   return new Proxy(real, {
     get(t, k) {
@@ -191,11 +200,12 @@ function fastCtx(real, cw, ch, cull = true) {
 }
 const fastOn = () => { try { return localStorage.getItem('plans.fastctx') !== '0'; } catch { return true; } };
 export const mkCtx = (ctx, cw, ch, cull = true) => (fastOn() ? fastCtx(ctx, cw, ch, cull) : ctx);
+const disposeCtx = (c) => { try { c && c.__dispose && c.__dispose(); } catch { /* ignore */ } };
 
 // שחרור מיידי של זיכרון הפיקסלים (אחרת הוא ממתין לאיסוף זבל, ובמסמכים כבדים זה מצטבר לגיגות)
 function freeCanvas(c) { try { c.width = 0; c.height = 0; } catch { /* ignore */ } }
 // רינדור כבד מייצר הרבה אובייקטים עם זיכרון מקורי שה-GC של JS לא "מרגיש" (הערימה קטנה). הקצאת מאגר זמני גדול דוחפת את הדפדפן לאסוף זבל.
-function gcNudge() { try { const a = new ArrayBuffer(48 * 1024 * 1024); a.byteLength; } catch { /* ignore */ } }
+function gcNudge() { try { const a = new ArrayBuffer((IOS ? 16 : 48) * 1024 * 1024); a.byteLength; } catch { /* ignore */ } }
 
 export class Layer {
   constructor() {
@@ -231,7 +241,7 @@ export class Layer {
     this.pw = vp.width; this.ph = vp.height;
     this.el.textContent = '';
     this.detail = null; this.dState = null;
-    let k = Math.min(3, 3200 / Math.max(this.pw, this.ph));
+    let k = Math.min(3, BASE_SIDE / Math.max(this.pw, this.ph));
     const mb = this.maxBase || MAX_BASE_PIXELS;
     while (this.pw * k * this.ph * k > mb) k *= 0.9;
     this.baseK = k;
@@ -253,12 +263,13 @@ export class Layer {
     this.baseTask?.cancel();
     const c = this.base;
     const ctx = c.getContext('2d');
-    const task = this.page.render({ canvas: null, canvasContext: mkCtx(ctx, c.width, c.height, false), viewport: this.vp(this.baseK), background: '#ffffff' });
+    const fc = mkCtx(ctx, c.width, c.height, false);
+    const task = this.page.render({ canvas: null, canvasContext: fc, viewport: this.vp(this.baseK), background: '#ffffff' });
     this.baseTask = task;
     try { await task.promise; } catch (e) {
       if (e && e.name === 'RenderingCancelledException') return;
       console.error(e); return;
-    }
+    } finally { disposeCtx(fc); }
     if (gen !== this.baseGen) return;
     if (this.tint) tintCanvas(ctx, 0, 0, c.width, c.height, this.tint);
   }
@@ -306,6 +317,7 @@ export class Layer {
     const gen = ++this.gen;
     this.dTask?.cancel();
     let d = dpr;
+    if (d > MAX_DETAIL_DPR) d = MAX_DETAIL_DPR;
     if (W * H * d * d > MAX_DETAIL_PIXELS) d = Math.sqrt(MAX_DETAIL_PIXELS / (W * H));
     // בטלפון: גם תקרה לפי גודל העמוד הווירטואלי (קריסה אמיתית נרשמה בעמוד של 4252 נקודות ברזולוציה 64: כ-270 אלף פיקסלים ברוחב)
     const cap = safeK();
@@ -327,12 +339,14 @@ export class Layer {
     if (!tiled) {
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(ox, oy, this.pw * k, this.ph * k);
-      const task = this.page.render({ canvas: null, canvasContext: mkCtx(ctx, cw, ch), viewport: vp, transform: [1, 0, 0, 1, ox, oy], background: 'rgba(0,0,0,0)' });
+      const fc = mkCtx(ctx, cw, ch);
+      const task = this.page.render({ canvas: null, canvasContext: fc, viewport: vp, transform: [1, 0, 0, 1, ox, oy], background: 'rgba(0,0,0,0)' });
       this.dTask = task;
       try { await task.promise; } catch (e) {
+        freeCanvas(c); // רינדור שבוטל (המשך זום/הזזה): משחררים מיד את הקנבס שלא ישמש
         if (e && e.name === 'RenderingCancelledException') return;
         console.error(e); return;
-      }
+      } finally { disposeCtx(fc); }
     } else {
       const X0 = Math.max(0, Math.floor(ox)), Y0 = Math.max(0, Math.floor(oy)), X1 = Math.min(cw, Math.ceil(ox + this.pw * k)), Y1 = Math.min(ch, Math.ceil(oy + this.ph * k));
       for (let ty0 = Y0; ty0 < Y1; ty0 += TS) for (let tx0 = X0; tx0 < X1; tx0 += TS) {

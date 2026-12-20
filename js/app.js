@@ -15,6 +15,7 @@ import { initCloud, cloud, dbNameFor, isCloud, isAdmin } from './cloud.js';
 import { loginScreen, newPasswordScreen, maybeImportLocal } from './cloud-ui.js';
 import { startSync } from './cloud-sync.js';
 import { ensureConsent } from './privacy.js';
+import { IOS } from './layer.js';
 
 window.__navCount = 0;
 let viewerRoot;
@@ -103,12 +104,22 @@ async function main() {
   try {
     const clean = localStorage.getItem('plans.clean'), cr = JSON.parse(localStorage.getItem('plans.crumb') || 'null');
     if (clean === '0' && cr && cr.ph === 'detail') { import('./diag.js').then((D) => D.warn('crash-suspect', 'הדף נסגר באמצע רינדור בהגדלה גבוהה – מורידים את רזולוציית הרינדור המרבית במכשיר', cr)); try { const cur = parseFloat(localStorage.getItem('plans.safeK')) || 64; localStorage.setItem('plans.safeK', String(Math.max(8, Math.min(cur, Math.floor((cr.k || 64) * 0.6))))); } catch { /* ignore */ } }
+    // אייפון: כל סגירה לא נקייה אחרי שימוש בתצוגת תוכנית (גם באמצע צביטה, לפני שהתחיל רינדור) = כנראה קריסת זיכרון – עוברים לרמת חיסכון גבוהה יותר (עד 3)
+    if (clean === '0' && cr && IOS) { try { const lv = Math.min(3, (parseInt(localStorage.getItem('plans.lowmem'), 10) || 0) + 1); localStorage.setItem('plans.lowmem', String(lv)); import('./diag.js').then((D) => D.warn('crash-suspect-ios', 'הדף נסגר באייפון אחרי זום/הזזה – רמת חיסכון בזיכרון ' + lv, cr)); } catch { /* ignore */ } }
     localStorage.removeItem('plans.crumb'); localStorage.setItem('plans.clean', '0');
-    addEventListener('pagehide', () => { try { localStorage.setItem('plans.clean', '1'); } catch { /* ignore */ } });
+    const mark = (v) => { try { localStorage.setItem('plans.clean', v); } catch { /* ignore */ } };
+    addEventListener('pagehide', () => mark('1'));
+    // באייפון pagehide לא תמיד מגיע (סגירת דפדפן מתוך וואטסאפ, מעבר אפליקציה) – אז גם הסתרת הדף נחשבת יציאה נקייה
+    document.addEventListener('visibilitychange', () => mark(document.visibilityState === 'hidden' ? '1' : '0'));
   } catch { /* ignore */ }
   db.requestPersist();
   if (isCloud()) { try { await startSync(); await maybeImportLocal(); } catch (e) { console.warn('sync start', e); } }
 }
+
+// אייפון מתעלם מ-maximum-scale=1: צביטה על סרגל הכלים/שוליים הגדילה את כל הדף (כולל קנבסי התוכנית) בזום של ספארי עצמו –
+// זה גרם לתקיעה, מסך אפור וקריסה. חוסמים את הזום המובנה; הזום של התוכנית עצמה (pointer events) ממשיך לעבוד כרגיל
+for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(ev, (e) => e.preventDefault(), { passive: false });
+document.addEventListener('touchmove', (e) => { if (e.touches && e.touches.length > 1) e.preventDefault(); }, { passive: false });
 
 window.addEventListener('unhandledrejection', (e) => {
   const m = e.reason?.message || '';
