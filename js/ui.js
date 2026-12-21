@@ -254,6 +254,11 @@ export function folderScopeSelect(value = '', onChange) {
   return sel;
 }
 
+// גוונים לתיקיות הראשיות בבורר (בהירים, שונים זה מזה). אפשר לכבות בבורר עצמו ("צבעי תיקיות")
+const PICK_HUES = [212, 140, 30, 280, 350, 178, 52, 320, 95, 248];
+const pickColorsOn = () => { try { return localStorage.getItem('plans.pickColors') !== '0'; } catch { return true; } };
+const descIds = (id) => { const out = []; const walk = (pid) => { for (const f of S.childFolders(pid)) { out.push(f.id); walk(f.id); } }; walk(id); return out; };
+
 // בורר תוכנית: עץ תיקיות באותו סדר כמו באפליקציה, חיפוש ואפשרות לצמצם לתיקייה מסוימת
 // startFolderId: נפתח ישר בתיקייה הזו (אפשר להרחיב בבורר "חיפוש ב"); currentId: התוכנית שמוצגת עכשיו (מסומנת)
 export function planPicker({ title = tr('בחר תוכנית'), excludeIds = new Set(), startFolderId = null, currentId = null } = {}) {
@@ -285,31 +290,39 @@ export function planPicker({ title = tr('בחר תוכנית'), excludeIds = new
     const isOpen = (id) => (filtering ? !closedInSearch.has(id) : open.has(id));
     const toggle = (id) => {
       if (filtering) closedInSearch.has(id) ? closedInSearch.delete(id) : closedInSearch.add(id);
-      else open.has(id) ? open.delete(id) : open.add(id);
+      else if (open.has(id)) { open.delete(id); for (const d of descIds(id)) open.delete(d); } // סגירת תיקייה סוגרת גם את כל מה שמתחתיה
+      else open.add(id);
       render();
     };
     const setAll = (v) => { // פתח / סגור את כל התיקיות
       const walk = (node) => { for (const k of node.folders) { if (v) { open.add(k.f.id); closedInSearch.delete(k.f.id); } else { open.delete(k.f.id); closedInSearch.add(k.f.id); } walk(k); } };
       walk(root); render();
     };
-    const draw = (node, depth) => {
+    // עץ מקונן: כל תיקייה פתוחה עוטפת את התוכן שלה בפס צבעוני, כך שרואים מי האחים ולאיזו תיקיית אב הם שייכים.
+    // כל תיקייה ראשית מקבלת גוון בהיר משלה, וכל מה שבתוכה נשאר באותו גוון: ככל שיורדים פנימה הכותרת בהירה יותר והפס כהה יותר
+    const colors = pickColorsOn(), hueOf = new Map(S.childFolders(null).map((f, i) => [f.id, PICK_HUES[i % PICK_HUES.length]]));
+    const draw = (node, depth, parent, hue) => {
       for (const k of node.folders) {
-        const op = isOpen(k.f.id);
-        list.append(h('div', { class: 'picker-folder', role: 'button', tabindex: 0, style: { paddingInlineStart: 6 + depth * 18 + 'px' }, onclick: () => toggle(k.f.id) },
+        const op = isOpen(k.f.id), hh = depth === 0 ? hueOf.get(k.f.id) : hue;
+        const grp = h('div', { class: 'pk-grp' + (op ? ' open' : '') + (colors ? ' tinted' : ''), style: `--h:${hh ?? 210};--d:${Math.min(depth, 4)}` });
+        grp.append(h('div', { class: 'picker-folder', role: 'button', tabindex: 0, 'aria-expanded': String(op), onclick: () => toggle(k.f.id), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(k.f.id); } } },
           h('button', { class: 'twisty', type: 'button', 'aria-expanded': String(op), 'aria-label': op ? tr('סגור תיקייה') : tr('פתח תיקייה'), onclick: (e) => { e.stopPropagation(); toggle(k.f.id); } }, icon(op ? 'chevD' : CHEV_FWD, 18)),
           icon('folder', 18), h('span', { class: 'nm' }, dn(k.f.name)), h('small', {}, String(k.count))));
-        if (op) draw(k, depth + 1);
+        parent.append(grp);
+        if (op) { const body = h('div', { class: 'pk-body' }); grp.append(body); draw(k, depth + 1, body, hh); }
       }
       for (const p of node.plans) {
         if (shown++ >= LIMIT) return;
-        list.append(h('button', { class: 'picker-plan' + (p.id === currentId ? ' cur' : ''), type: 'button', style: { paddingInlineStart: 10 + 24 + depth * 18 + 'px' }, onclick: () => m.close(p) },
+        parent.append(h('button', { class: 'picker-plan' + (p.id === currentId ? ' cur' : ''), type: 'button', onclick: () => m.close(p) },
           icon(p.id === currentId ? 'check' : 'file', 18), h('span', { class: 'col' }, h('b', {}, dn(p.name)), filtering ? h('small', {}, S.planPathText(p)) : null)));
       }
     };
+    const colCb = h('input', { type: 'checkbox', checked: colors, onchange: () => { try { localStorage.setItem('plans.pickColors', colCb.checked ? '1' : '0'); } catch { /* ignore */ } render(); } });
     list.append(h('div', { class: 'picker-tools' },
       h('button', { class: 'btn sm', type: 'button', onclick: () => setAll(true) }, tr('פתח הכל')),
-      h('button', { class: 'btn sm', type: 'button', onclick: () => setAll(false) }, tr('סגור הכל'))));
-    draw(root, 0);
+      h('button', { class: 'btn sm', type: 'button', onclick: () => setAll(false) }, tr('סגור הכל')),
+      h('label', { class: 'check pk-colck' }, colCb, tr('צבעי תיקיות'))));
+    draw(root, 0, list, null);
     if (shown > LIMIT) list.append(h('p', { class: 'empty-sm' }, tr('מוצגות {0} תוצאות ראשונות. צמצמו בחיפוש או בתיקייה.', LIMIT)));
   }
   q.addEventListener('input', render);

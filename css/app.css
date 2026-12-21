@@ -942,3 +942,35 @@ body.sync-bar-on .fab { bottom: calc(16px + var(--safe-b)); }
 .gx-list { display: flex; flex-direction: column; gap: 4px; padding-inline-start: 18px; }
 .gx-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 2px 0 4px; }
 .gx-row .ml-t small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* חלונית ההשוואה: כרטיסי פקדים לרוחב כל המסך */
+.cmp-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 8px; }
+.cmp-card { display: flex; flex-direction: column; align-items: stretch; gap: 6px; border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px 8px; background: #f8fafc; min-width: 0; }
+.cmp-ctitle { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--blue); border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+.cmp-cbody { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cmp-cbody select { flex: 1; min-width: 120px; max-width: none; min-height: 36px; }
+.cmp-sub { color: var(--muted); width: 100%; }
+.cmp-planbtn { flex: 1; min-width: 0; justify-content: flex-start; text-align: start; min-height: 44px; height: auto; padding: 4px 10px; white-space: normal; }
+.cmp-planbtn .col { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.cmp-planbtn .col b, .cmp-planbtn .col small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmp-planbtn .col small { color: var(--muted); font-weight: 400; }
+.cmp-seg { display: inline-flex; flex-wrap: wrap; gap: 0; }
+.cmp-seg > .btn, .cmp-seg > .icon-btn { border-radius: 0; margin-inline-start: -1px; }
+.cmp-seg > :first-child { border-start-start-radius: 8px; border-end-start-radius: 8px; margin-inline-start: 0; }
+.cmp-seg > :last-child { border-start-end-radius: 8px; border-end-end-radius: 8px; }
+.cmp-seg > .icon-btn { border: 1px solid var(--line); background: var(--card); }
+.cmp-tabbody { display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; align-items: stretch; }
+.cmp-tabbody.hidden { display: none; }
+.cmp-tabbody > * { flex: 1 1 290px; min-width: 0; }
+.cmp-tabbody > .hint-inline, .cmp-tabbody > .cmp-regs, .cmp-tabbody > .cmp-zones, .cmp-tabbody > .cmp-legend { flex-basis: 100%; }
+.cmp-tabbody > .cmp-row:not(.cmp-card) { border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; background: #f8fafc; }
+.cmp-legendrow .cmp-chips { flex-wrap: wrap; }
+
+/* בורר תוכנית: עץ מקונן, גוון בהיר לכל תיקייה ראשית ולכל מה שבתוכה */
+.pk-grp { --s: 8%; }
+.pk-grp.tinted { --s: 68%; }
+.pk-grp > .picker-folder { padding-inline-start: 6px; background: hsl(var(--h) var(--s) calc(89% + var(--d) * 2.2%)); border-inline-start: 4px solid hsl(var(--h) var(--s) calc(56% - var(--d) * 6%)); }
+.pk-grp.open > .picker-folder { font-weight: 800; }
+.pk-body { margin-inline-start: 14px; border-inline-start: 3px solid hsl(var(--h) var(--s) calc(56% - var(--d) * 6%)); background: hsl(var(--h) var(--s) 98.6%); }
+.pk-body > .picker-plan { padding-inline-start: 14px; }
+.pk-colck { margin-inline-start: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }

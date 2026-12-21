@@ -5,7 +5,7 @@ import * as S from './store.js';
 import * as UI from './ui.js';
 import { dn } from './names.js';
 import { openPdf, destroyDoc } from './pdfio.js';
-import { h, icon, clamp, fmtDate, natural } from './util.js';
+import { h, icon, clamp, fmtDate } from './util.js';
 import { svg, drawItem } from './markup.js';
 import { prefs, savePrefs } from './prefs.js';
 import { renderChangesCanvas, inkMap, inkMapZ, diffMasks, overlapRect } from './diffview.js';
@@ -23,19 +23,29 @@ export function installCompare(V) {
       if (this.cont) this.setCont(false, { quiet: true });
       if (this.cmpUI) { if (preVid) { this.cmpUI.setVersion(preVid); this.cmpUI.apply(); } return; }
       if (!this.doc) return;
-      const planSel = h('select', {}), verSel = h('select', {});
-      const plans = [...S.P.plans.values()].sort((a, b) => natural(S.planPathText(a) + a.name, S.planPathText(b) + b.name));
-      plans.forEach((p) => planSel.append(h('option', { value: p.id }, p.id === this.planId ? tr('{0} (התוכנית הזו)', dn(p.name)) : `${dn(p.name)} — ${S.planPathText(p)}`)));
+      // בחירת התוכנית להשוואה: כפתור שפותח את בורר התוכניות של האפליקציה (חיפוש + עץ תיקיות), נפתח בתיקייה של התוכנית הנבחרת
+      const verSel = h('select', { 'aria-label': tr('גרסה') });
+      let selPlan = this.planId;
+      const planBtn = h('button', { class: 'btn sm cmp-planbtn', type: 'button', title: tr('בחירת תוכנית להשוואה') });
+      const syncPlanBtn = () => {
+        const p = S.P.plans.get(selPlan);
+        planBtn.replaceChildren(icon('folder', 16), h('span', { class: 'col' }, h('b', {}, p ? (p.id === this.planId ? tr('{0} (התוכנית הזו)', dn(p.name)) : dn(p.name)) : '—'), p ? h('small', {}, S.planPathText(p)) : null), icon('chevD', 16));
+      };
+      planBtn.onclick = async () => {
+        const cur = S.P.plans.get(selPlan) || this.plan;
+        const p = await UI.planPicker({ title: tr('השוואה עם איזו תוכנית?'), startFolderId: cur?.folderId || null, currentId: selPlan });
+        if (!p) return;
+        selPlan = p.id; syncPlanBtn(); fillVers(p.id !== this.planId ? p.currentVersionId : null);
+      };
       const fillVers = (sel) => {
         verSel.textContent = '';
-        S.versionsOf(planSel.value).forEach((v) => verSel.append(h('option', { value: v.id }, `V${S.verNo(v)} – ${fmtDate(v.date)}${v.id === this.version.id ? tr(' (הפתוחה)') : ''}${S.P.plans.get(v.planId)?.currentVersionId === v.id ? tr(' · נוכחית') : ''}`)));
+        S.versionsOf(selPlan).forEach((v) => verSel.append(h('option', { value: v.id }, `V${S.verNo(v)} – ${fmtDate(v.date)}${v.id === this.version.id ? tr(' (הפתוחה)') : ''}${S.P.plans.get(v.planId)?.currentVersionId === v.id ? tr(' · נוכחית') : ''}`)));
         if (sel) verSel.value = sel;
       };
-      const setVersion = (vid) => { const v = S.P.versions.get(vid); if (!v) return; planSel.value = v.planId; fillVers(vid); };
-      planSel.value = this.planId; fillVers();
+      const setVersion = (vid) => { const v = S.P.versions.get(vid); if (!v) return; selPlan = v.planId; syncPlanBtn(); fillVers(vid); };
+      syncPlanBtn(); fillVers();
       const other = this.defaultCmpVersion();
       if (other) verSel.value = other.id;
-      planSel.onchange = () => fillVers();
       const pageIn = h('input', { type: 'number', min: 1, value: this.pageNum, inputMode: 'numeric', class: 'num' });
       this.cmpSet = this.cmpSet || cmpDefaults();
       this.cmpWho = this.cmpWho || 'B'; this.cmpTgt = 'g'; this.alignDrag = false;
@@ -303,21 +313,22 @@ export function installCompare(V) {
       const moreBtn = h('button', { class: 'btn sm cmp-morebtn', 'aria-expanded': 'false', onclick: () => { setMore(more.classList.contains('hidden'), true); moreBtn.setAttribute('aria-expanded', String(this.cmpMoreOpen)); } });
       const tolHint = h('small', { class: 'hint-inline' }, tr('כמה "מעבר" מותר לפני שהפרש נחשב שינוי. מגדילים כשיש הרבה רעש, מקטינים כדי לא לפספס שינויים קטנים.'));
       const zonesBody = this.buildZonesTab();
+      // כרטיס: קבוצת פקדים עם כותרת קטנה, כדי שיהיה ברור מה שייך למה
+      const card = (title, ...kids) => h('div', { class: 'cmp-row cmp-card' }, h('b', { class: 'cmp-ctitle' }, title), h('div', { class: 'cmp-cbody' }, ...kids));
       // לשוניות: יישור / אזורים / שינויים / הגדרות / סימונים והדפסה
       const tabDefs = [
         ['align', tr('יישור'), [
-          h('div', { class: 'cmp-row' }, tgtInfo, h('span', {}, tr('התאמה:')), fitBtn('h', tr('לגובה')), fitBtn('w', tr('לרוחב')), fitBtn('both', tr('מילוי'))),
-          h('div', { class: 'cmp-row' }, autoOpenLbl,
-            nb('chevU', () => nudge(0, -1), tr('למעלה')), nb('chevD', () => nudge(0, 1), tr('למטה')), nb('chevR', () => nudge(1, 0), tr('ימינה')), nb('chevL', () => nudge(-1, 0), tr('שמאלה')),
-            h('span', {}, tr('גודל:')), nb('minus', () => sc(1 / 1.01), tr('הקטן ב-1%')), sizeIn, h('span', {}, '%'), nb('plus', () => sc(1.01), tr('הגדל ב-1%')),
+          card(tr('התאמה מהירה'), tgtInfo, h('span', { class: 'cmp-seg' }, fitBtn('h', tr('לגובה')), fitBtn('w', tr('לרוחב')), fitBtn('both', tr('מילוי'))), autoOpenLbl),
+          card(tr('גודל וסיבוב'), nb('minus', () => sc(1 / 1.01), tr('הקטן ב-1%')), sizeIn, h('span', {}, '%'), nb('plus', () => sc(1.01), tr('הגדל ב-1%')),
             nb('rotate', () => { if (need()) { this.alDo(() => this.rotateMoving()); refresh(); } }, tr('סובב ב-90° את התוכנית שנבחרה להזזה')),
             h('button', { class: 'btn sm', onclick: () => { if (!need()) return; this.alDo(() => { const z = this.cmpTargetZone(), B = this.layerB; if (z) this.relSet(B.s, B.dx, B.dy); else this.relSet(this.cmp.baseS, 0, 0); }); this.scheduleDetail(50); refresh(); } }, tr('אפס יישור'))),
+          card(tr('הזזה עדינה'), h('span', { class: 'cmp-seg' }, nb('chevR', () => nudge(1, 0), tr('ימינה')), nb('chevU', () => nudge(0, -1), tr('למעלה')), nb('chevD', () => nudge(0, 1), tr('למטה')), nb('chevL', () => nudge(-1, 0), tr('שמאלה')))),
           h('small', { class: 'hint-inline' }, tr('בעכבר: כפתור שמאלי = הזזת שתיהן · כפתור ימני = הזזת תוכנית אחת (הנבחרת בכפתורי "גרירה") · Alt + גלגלת = שינוי גודל של התוכנית הנבחרת. Ctrl+Z / Ctrl+Y מבטלים ומחזירים כל פעולה.'))]],
         ['zones', tr('אזורים'), zonesBody],
         ['changes', tr('רשימת שינויים'), [regRow, regHelp, regList]],
-        ['settings', tr('הגדרות'), [h('div', { class: 'cmp-row' }, colBox), h('div', { class: 'cmp-row' }, tolBox, clipLbl), tolHint]],
+        ['settings', tr('הגדרות'), [card(tr('צבעים'), colBox), card(tr('רגישות זיהוי שינויים'), tolBox, clipLbl), tolHint]],
         ['tools', tr('סימונים והדפסה'), [editRow, noteRow,
-          h('div', { class: 'cmp-row' },
+          card(tr('הדפסה'),
             h('button', { class: 'btn sm', onclick: () => this.printDialog({ compare: true }) }, icon('print', 16), tr('הדפס / שמור את ההשוואה')),
             h('button', { class: 'btn sm', onclick: () => this.setTool('region') }, icon('crop', 16), tr('בחירת אזור')))]],
       ];
@@ -344,11 +355,16 @@ export function installCompare(V) {
       this.cmpGripInit(grip);
       this.cmpBar.replaceChildren(
         grip,
-        h('div', { class: 'cmp-row cmp-head' }, h('b', { class: 'cmp-title' }, icon('compare', 16), tr('השוואה עם:')), planSel, verSel, h('label', { class: 'cmp-page' }, h('span', {}, tr('עמוד')), pageIn),
-          h('button', { class: 'btn sm primary', onclick: apply }, tr('השווה'))),
-        h('div', { class: 'cmp-row cmp-legendrow' }, chips),
-        h('div', { class: 'cmp-row cmp-main' }, h('b', { class: 'cmp-lbl' }, tr('תצוגה')), modeSel, opWrap, blinkBox, hlBtn, busy),
-        h('div', { class: 'cmp-row cmp-main' }, h('b', { class: 'cmp-lbl' }, tr('גרירה')), h('span', { class: 'cmp-seg' }, aBtn, oBtn, nBtn), h('span', { class: 'cmp-seg' }, nUndo, nRedo), autoBtn, excBtn),
+        h('div', { class: 'cmp-cards' },
+          h('div', { class: 'cmp-card cmp-card-pick' }, h('b', { class: 'cmp-ctitle' }, icon('compare', 15), tr('השוואה עם')),
+            h('div', { class: 'cmp-cbody' }, planBtn),
+            h('div', { class: 'cmp-cbody' }, verSel, h('label', { class: 'cmp-page' }, h('span', {}, tr('עמוד')), pageIn), h('button', { class: 'btn sm primary', onclick: apply }, tr('השווה'))),
+            h('div', { class: 'cmp-cbody cmp-legendrow' }, chips)),
+          h('div', { class: 'cmp-card' }, h('b', { class: 'cmp-ctitle' }, icon('eye', 15), tr('תצוגה')),
+            h('div', { class: 'cmp-cbody' }, modeSel), h('div', { class: 'cmp-cbody' }, opWrap, blinkBox, hlBtn, busy)),
+          h('div', { class: 'cmp-card' }, h('b', { class: 'cmp-ctitle' }, icon('move', 15), tr('גרירה ויישור')),
+            h('div', { class: 'cmp-cbody' }, h('small', { class: 'cmp-sub' }, tr('מה זז בגרירה:')), h('span', { class: 'cmp-seg' }, aBtn, oBtn, nBtn)),
+            h('div', { class: 'cmp-cbody' }, autoBtn, h('span', { class: 'cmp-seg' }, nUndo, nRedo), excBtn))),
         moreBtn,
         more);
       this.cmpBar.onscroll = () => this.cmpScrollHint();
