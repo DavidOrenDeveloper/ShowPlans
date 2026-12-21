@@ -159,13 +159,15 @@ export function accountBox() {
   }
   const p = cloud.profile;
   statusEl = h('div', { class: 'acct-status' }); paintStatus();
+  const nameEl = h('b', {}, p.display_name || p.email);
   return h('div', { class: 'acct' },
-    h('div', { class: 'acct-line' }, icon('user', 16), h('b', {}, p.display_name || p.email), h('span', { class: 'role-badge' }, p.role === 'admin' ? tr('מנהל') : tr('עובד'))),
+    h('div', { class: 'acct-line' }, icon('user', 16), nameEl, h('span', { class: 'role-badge' }, p.role === 'admin' ? tr('מנהל') : tr('עובד'))),
     statusEl,
     h('div', { class: 'acct-btns' },
       h('button', { class: 'btn ghost sm', onclick: async () => { await syncNow(); UI.toast(tr('הסנכרון הסתיים')); } }, icon('refresh', 16), tr('סנכרן')),
       h('button', { class: 'btn ghost sm', onclick: () => diagDialog() }, icon('alert', 16), tr('יומן תקלות')),
       h('button', { class: 'btn ghost sm', onclick: () => newPasswordScreen({ inline: true }) }, icon('lock', 16), tr('שינוי סיסמה')),
+      isAdmin() ? h('button', { class: 'btn ghost sm', onclick: () => editUserName(p, (n) => { nameEl.textContent = n; }) }, icon('edit', 16), tr('שינוי שם')) : null,
       isAdmin() ? h('button', { class: 'btn ghost sm', onclick: () => usersDialog() }, icon('users', 16), tr('עובדים')) : null,
       isAdmin() ? h('button', { class: 'btn ghost sm', onclick: () => workerAccessDialog() }, icon('lock', 16), tr('גישה לפי עובד')) : null,
       isAdmin() ? h('button', { class: 'btn ghost sm', onclick: () => driveFilesDialog() }, icon('drive', 16), tr('קבצי Drive')) : null,
@@ -240,6 +242,19 @@ export async function driveFilesDialog() {
 
 // ---------- ניהול עובדים (מנהל) ----------
 const genPass = () => { const c = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789'; let s = ''; const r = crypto.getRandomValues(new Uint32Array(10)); r.forEach((x) => { s += c[x % c.length]; }); return s; };
+// שינוי שם התצוגה (מופיע בדוחות, ביוצר הפריטים וברשימות). שינוי בענן מותר למנהל בלבד
+async function editUserName(u, done) {
+  const v = await UI.promptBox({ title: tr('שינוי שם'), label: tr('השם שיוצג באפליקציה ובדוחות'), value: u.display_name || '', placeholder: tr('שם מלא') });
+  const name = v == null ? null : String(v).trim();
+  if (!name || name === u.display_name) return;
+  const { error } = await client().from('profiles').update({ display_name: name }).eq('id', u.id);
+  if (error) { UI.toast(tr('שגיאה: ') + error.message); return; }
+  u.display_name = name;
+  if (cloud.profile && cloud.profile.id === u.id) cloud.profile.display_name = name;
+  UI.toast(tr('השם עודכן'));
+  done && done(name);
+}
+
 export async function usersDialog() {
   const list = h('div', { class: 'users' });
   const m = UI.openModal({ title: tr('ניהול עובדים'), wide: true, body: h('div', {}, list), buttons: [{ text: tr('סגור'), value: true }] });
@@ -250,6 +265,7 @@ export async function usersDialog() {
     list.replaceChildren(
       ...data.map((u) => h('div', { class: 'user-row' },
         h('div', { class: 'u-main' }, h('b', {}, u.display_name || u.email), h('small', { dir: 'ltr' }, u.email), h('span', { class: 'role-badge' }, u.role === 'admin' ? tr('מנהל') : tr('עובד'))),
+        h('button', { class: 'btn sm', title: tr('שינוי שם'), onclick: () => editUserName(u, () => load()) }, icon('edit', 15), tr('שם')),
         u.id === cloud.user.id ? h('small', {}, tr('אתה')) : h('div', { class: 'u-btns' },
           u.role === 'admin' ? null : h('button', { class: 'btn sm', onclick: () => workerAccessDialog(u.id) }, tr('גישה לתוכניות')),
           u.role === 'admin' ? null : (() => { // הרשאה למסך החריגים: ללא / צפייה / עריכה

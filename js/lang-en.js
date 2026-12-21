@@ -1732,4 +1732,8 @@ export const EN = {
  "שחזר ברירת מחדל": "Restore defaults",
  "שם הסטטוס": "Status name",
  "תווית החריג (מספר וכותרת)": "Exception label (number and title)",
+ "שינוי שם": "Rename",
+ "השם שיוצג באפליקציה ובדוחות": "Name shown in the app and in reports",
+ "שם מלא": "Full name",
+ "השם עודכן": "Name updated",
 };
