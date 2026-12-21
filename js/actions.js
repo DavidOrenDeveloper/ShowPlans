@@ -246,9 +246,16 @@ export async function planInfoDialog(planId) {
 }
 
 // ---------- גרסאות ----------
-export async function addVersionDialog(planId) {
-  const [file] = await pickFiles({ multiple: false });
+// dropped: קובץ שנגרר על כרטיס התוכנית (במקום בחירה). בשם שונה – בוחרים איזה שם יישאר.
+export async function addVersionDialog(planId, dropped) {
+  const [file] = dropped ? [dropped] : await pickFiles({ multiple: false });
   if (!file) return null;
+  const plan = S.P.plans.get(planId); if (!plan) return null;
+  const oldName = plan.name || '', newName = file.name.replace(/\.pdf$/i, '').trim();
+  const diff = !!newName && newName !== oldName && file.name !== plan.originalName;
+  const nmIn = h('input', { type: 'text', value: oldName, disabled: true });
+  const nmR = (val, txt, on) => { const r = h('input', { type: 'radio', name: 'vnm', value: val, checked: on }); r.addEventListener('change', () => { nmIn.disabled = val !== 'edit'; if (val !== 'edit') nmIn.value = val === 'new' ? newName : oldName; else nmIn.focus(); }); return h('label', { class: 'check' }, r, txt); };
+  const nameBox = diff ? [h('label', {}, tr('שם התוכנית אחרי העדכון')), nmR('keep', tr('השאר את השם הקיים: {0}', dn(oldName)), true), nmR('new', tr('קח את שם הקובץ החדש: {0}', newName)), nmR('edit', tr('שם אחר:')), nmIn] : [];
   const date = h('input', { type: 'date', value: todayISO() });
   const note = h('input', { type: 'text', placeholder: tr('לדוגמה: תיקוני יועץ חשמל') });
   const newest = () => !S.versionsOf(planId).some((v) => (v.date || '') > (date.value || ''));
@@ -256,13 +263,19 @@ export async function addVersionDialog(planId) {
   date.addEventListener('change', () => { cur.checked = newest(); }); // גרסה ישנה יותר מהקיימות (למשל פברואר אחרי מרץ) לא הופכת לנוכחית כברירת מחדל
   const r = await UI.modal({
     title: tr('גרסה חדשה – ') + file.name,
-    body: h('div', { class: 'form' }, h('label', {}, tr('תאריך הגרסה')), date, h('label', {}, tr('הערה לגרסה')), note,
+    body: h('div', { class: 'form' },
+      dropped ? h('p', { class: 'hint' }, tr('להעלות את הקובץ "{0}" כגרסה חדשה של התוכנית "{1}"? הגרסה הקודמת נשמרת בתפריט "גרסאות".', file.name, dn(oldName))) : null,
+      ...nameBox, h('label', {}, tr('תאריך הגרסה')), date, h('label', {}, tr('הערה לגרסה')), note,
       h('label', { class: 'check' }, cur, tr('הפוך לגרסה הנוכחית'))),
-    buttons: [{ text: tr('ביטול'), value: false }, { text: tr('שמור גרסה'), kind: 'primary', value: true }],
+    buttons: [{ text: tr('ביטול'), value: false }, { text: dropped ? tr('כן, עדכן גרסה') : tr('שמור גרסה'), kind: 'primary', value: true }],
   });
   if (!r) return null;
   const pb = UI.progressBox(tr('שומר גרסה…'));
-  try { return await S.addVersion(planId, file, { date: date.value || todayISO(), note: note.value.trim(), makeCurrent: cur.checked }); }
+  try {
+    const ver = await S.addVersion(planId, file, { date: date.value || todayISO(), note: note.value.trim(), makeCurrent: cur.checked });
+    const nm = nmIn.value.trim();
+    if (diff && nm && nm !== oldName) await S.renamePlan(planId, nm);    return ver;
+  }
   catch (e) { UI.toast(e.message || tr('השמירה נכשלה'), { type: 'error' }); return null; }
   finally { pb.close(); }
 }

@@ -7,7 +7,7 @@ import { settingsDialog } from './settings.js';
 import { hiddenDialog, viewAsDialog, viewAsBanner } from './personal-ui.js';
 import { accountBox, grantsDialog, bulkGrantsDialog } from './cloud-ui.js';
 import { isAdmin, isCloud } from './cloud.js';
-import { canEditHere, downloadForOffline, removeFromDevice, isLocal, needsDownload, onLocalFilesChange, refreshLocalFiles } from './cloud-sync.js';
+import { canEditHere, canEditPlan, downloadForOffline, removeFromDevice, isLocal, needsDownload, onLocalFilesChange, refreshLocalFiles } from './cloud-sync.js';
 import { pushLayer } from './backstack.js';
 import { getSort, setSort, getManual, setManual, getOpen, setOpen, FOLDER_MODES, PLAN_MODES } from './order.js';
 import * as FI from './folder-import.js';
@@ -87,7 +87,9 @@ export function mountBrowser(root) {
   window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
   window.addEventListener('drop', async (e) => {
     if (!hasFiles(e)) return;
+    const taken = e.defaultPrevented; // שוחרר על כרטיס תוכנית (גרסה חדשה) – כבר טופל
     e.preventDefault(); dragDepth = 0; dropHint.classList.add('hidden');
+    if (taken) return;
     if (inViewer() || (st.mode !== 'folder')) { UI.toast(tr('גררו לתוך מסך התיקיות כדי להעלות'), { type: 'error' }); return; }
     if (!canEditHere(st.folderId)) { UI.toast(tr('אין לך הרשאת עריכה בתיקייה הזו'), { type: 'error' }); return; }
     await FI.handleDrop(e.dataTransfer, st.folderId);
@@ -689,6 +691,20 @@ function planCard(p, extra) {
   card.addEventListener('click', clickGuard(card, () => openPlan(p), k));
   card.addEventListener('contextmenu', (e) => { e.preventDefault(); if (card._long || carry) return; planMenu(p.id, { x: e.clientX, y: e.clientY }); });
   card.addEventListener('keydown', (e) => { if (e.key === 'Enter') openPlan(p); });
+  // גרירת PDF מהמחשב על הכרטיס = גרסה חדשה לתוכנית הזו (עם חלון אישור)
+  const isFile = (e) => e.dataTransfer?.types?.includes('Files') && !e.dataTransfer.types.includes(MIME);
+  const off = () => { card.classList.remove('drop-over'); document.body.classList.remove('drag-card'); };
+  card.addEventListener('dragover', (e) => { if (!isFile(e)) return; e.preventDefault(); card.classList.add('drop-over'); document.body.classList.add('drag-card'); });
+  card.addEventListener('dragleave', (e) => { if (!card.contains(e.relatedTarget)) off(); });
+  card.addEventListener('drop', async (e) => {
+    if (!isFile(e)) return;
+    e.preventDefault(); off();
+    const fs = [...(e.dataTransfer.files || [])];
+    if (fs.length !== 1 || !/\.pdf$/i.test(fs[0].name)) { UI.toast(tr('לעדכון גרסה גררו קובץ PDF אחד על התוכנית'), { type: 'error' }); return; }
+    if (!canEditPlan(p.id)) { UI.toast(tr('אין לך הרשאת עריכה בתוכנית הזו'), { type: 'error' }); return; }
+    const v2 = await A.addVersionDialog(p.id, fs[0]);
+    if (v2) UI.toast(tr('עודכנה גרסה חדשה'));
+  });
   return card;
 }
 

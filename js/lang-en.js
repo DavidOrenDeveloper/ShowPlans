@@ -1,5 +1,14 @@
 // English translations. Key = the Hebrew source string (as written in the code), value = English.
 export const EN = {
+ "שם התוכנית אחרי העדכון": "Plan name after the update",
+ "השאר את השם הקיים: {0}": "Keep the current name: {0}",
+ "קח את שם הקובץ החדש: {0}": "Use the new file name: {0}",
+ "שם אחר:": "Other name:",
+ "להעלות את הקובץ \"{0}\" כגרסה חדשה של התוכנית \"{1}\"? הגרסה הקודמת נשמרת בתפריט \"גרסאות\".": "Upload \"{0}\" as a new version of the plan \"{1}\"? The previous version is kept in the \"Versions\" menu.",
+ "כן, עדכן גרסה": "Yes, update version",
+ "לעדכון גרסה גררו קובץ PDF אחד על התוכנית": "To update a version, drop a single PDF file on the plan",
+ "אין לך הרשאת עריכה בתוכנית הזו": "You don't have edit permission for this plan",
+ "עודכנה גרסה חדשה": "New version uploaded",
  "רשימת נקודות": "Bulleted list",
  "רשימה ממוספרת": "Numbered list",
  "יישור לשמאל": "Align left",
