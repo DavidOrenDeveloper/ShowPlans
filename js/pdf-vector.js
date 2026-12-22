@@ -44,12 +44,22 @@ function pathOf(el) {
       return `${f(cx + rx)} ${f(cy)} m ${f(cx + rx)} ${f(cy + ky)} ${f(cx + kx)} ${f(cy + ry)} ${f(cx)} ${f(cy + ry)} c ${f(cx - kx)} ${f(cy + ry)} ${f(cx - rx)} ${f(cy + ky)} ${f(cx - rx)} ${f(cy)} c ${f(cx - rx)} ${f(cy - ky)} ${f(cx - kx)} ${f(cy - ry)} ${f(cx)} ${f(cy - ry)} c ${f(cx + kx)} ${f(cy - ry)} ${f(cx + rx)} ${f(cy - ky)} ${f(cx + rx)} ${f(cy)} c h`;
     }
     case 'path': {
-      const tok = (el.getAttribute('d') || '').match(/[MLZmlz]|-?\d*\.?\d+(?:e[-+]?\d+)?/gi) || [];
-      let s = '', i = 0, cmd = 'M';
+      const tok = (el.getAttribute('d') || '').match(/[MLZA]|-?\d*\.?\d+(?:e[-+]?\d+)?/gi) || [];
+      let s = '', i = 0, cmd = 'M', px = 0, py = 0;
       while (i < tok.length) {
         if (/[A-Za-z]/.test(tok[i])) { cmd = tok[i++].toUpperCase(); if (cmd === 'Z') s += 'h '; continue; }
+        if (cmd === 'A') { // קשת מעגל (מדידת מסלול): נקודות צפופות לאורך הקשת
+          const [r0, , , large, sweep, x, y] = tok.slice(i, i + 7).map(parseFloat); i += 7;
+          const dx = x - px, dy = y - py, q = Math.hypot(dx, dy) || 1e-9, r = Math.max(r0, q / 2), h = Math.sqrt(Math.max(0, r * r - q * q / 4)) * (large === sweep ? -1 : 1);
+          const cx = (px + x) / 2 - (dy / q) * h, cy = (py + y) / 2 + (dx / q) * h, a0 = Math.atan2(py - cy, px - cx);
+          let da = Math.atan2(y - cy, x - cx) - a0; if (sweep && da < 0) da += 2 * Math.PI; if (!sweep && da > 0) da -= 2 * Math.PI;
+          const n = Math.max(8, Math.ceil(Math.abs(da) * 24));
+          for (let j = 1; j <= n; j++) s += `${f(cx + r * Math.cos(a0 + (da * j) / n))} ${f(cy + r * Math.sin(a0 + (da * j) / n))} l `;
+          px = x; py = y; continue;
+        }
         const x = parseFloat(tok[i++]), y = parseFloat(tok[i++]);
         s += `${f(x)} ${f(y)} ${cmd === 'M' ? 'm' : 'l'} `; if (cmd === 'M') cmd = 'L';
+        px = x; py = y;
       }
       return s;
     }
@@ -69,6 +79,12 @@ class Page {
   }
   xobj(ref) {
     const name = 'X' + this.xo.size; this.xo.set(name, ref); this.node.node.setXObject(this.L.PDFName.of(name), ref); return name;
+  }
+  // ציור כקבוצת שקיפות אחת: חלקים חופפים (קו + ראש חץ) לא מצטברים לצבע כהה יותר
+  group(ops, op) {
+    const ctx = this.out.context, B = 1e5;
+    const ref = ctx.register(ctx.flateStream(ops, { Type: 'XObject', Subtype: 'Form', FormType: 1, BBox: [-B, -B, B, B], Group: { S: 'Transparency', Type: 'Group' }, Resources: this.node.node.Resources() }));
+    this.ops.push(`q /${this.gstate(op, op)} gs /${this.xobj(ref)} Do Q`);
   }
   finish() {
     const ctx = this.out.context;
@@ -141,6 +157,8 @@ async function drawItems(page, v, tile, M) {
   for (const it of items) {
     const it2 = fixed ? v.fixedMeasure(it) : it, node = drawItem(v.withNo ? v.withNo(it2) : it2, { ...cx, cal: v.calFor(it, pageNum) });
     const R = rotOf(node.getAttribute('transform')); // סימון מסובב
+    const gop = node.getAttribute('opacity') == null ? 1 : +node.getAttribute('opacity'), keep = page.ops; // שקיפות של כל הסימון יחד (חץ, מדידה)
+    if (gop < 1) page.ops = [];
     if (R) page.ops.push(`q ${R.map(f).join(' ')} cm`);
     const texts = [];
     for (const el of node.querySelectorAll('*')) {
@@ -148,6 +166,7 @@ async function drawItems(page, v, tile, M) {
       if (t === 'text' || (it.type === 'text' && t === 'rect')) texts.push(el); else shape(page, el);
     }
     if (R) page.ops.push('Q');
+    if (gop < 1) { const own = page.ops; page.ops = keep; page.group(own.join('\n'), gop); texts.forEach((t) => t.setAttribute('opacity', (t.getAttribute('opacity') == null ? 1 : +t.getAttribute('opacity')) * gop)); }
     if (texts.length) labels.push([texts, R ? mul(M, R) : M]);
   }
   page.ops.push('Q');

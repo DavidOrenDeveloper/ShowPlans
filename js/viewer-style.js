@@ -4,8 +4,9 @@ import { t as tr } from './i18n.js';
 import { h, icon, clone } from './util.js';
 import * as UI from './ui.js';
 import { prefs, savePrefs, COLORS, WIDTHS } from './prefs.js';
-import { kindOf, isMeas, MEAS_TOOLS, canFill, hasFill, isNoStroke, boundsOf, FM, setFm, setAllFm, allFm, remask, pfList, pfStore, lineCount, isRTL,
+import { kindOf, isMeas, MEAS_TOOLS, canFill, hasFill, isNoStroke, boundsOf, FM, setFm, setAllFm, allFm, remask, pfList, pfStore, lineCount, isRTL, textBox, textExact,
   svg, ENDS, canEnds, endMarkerEls, canRotate, rotateItem, itemAngle, normDeg, BOX_ROT } from './markup.js';
+import { makeFloat } from './float.js';
 import * as SH from './item-share-ui.js';
 import { itemAccess } from './cloud-sync.js';
 
@@ -16,12 +17,14 @@ const SH_DIALOG = (v, o) => SH.shareDialog(v, o);
 const TOOL_KIND = { pen: 'shape', line: 'shape', polyline: 'shape', arrow: 'shape', rect: 'shape', ellipse: 'shape', text: 'text', highlight: 'hl' };
 const PREF_KEYS = {
   shape: { color: 'color', fill: 'fill', fillOp: 'fillOp', op: 'op', width: 'w' },
-  text: { color: 'tcolor', op: 'top', bg: 'tbg', bgOp: 'tbgop', bold: 'tbold', italic: 'titalic', underline: 'tunder', strike: 'tstrike' },
+  text: { color: 'tcolor', op: 'top', bg: 'tbg', bgOp: 'tbgop', halo: 'thalo', haloW: 'thalow', bold: 'tbold', italic: 'titalic', underline: 'tunder', strike: 'tstrike' },
   hl: { color: 'hcolor', fillOp: 'hop' },
 };
+const SEC_OPEN = new Set(['fmt', 'color', 'fill', 'hl', 'mline']); // מקטעים שפתוחים עד שהמשתמש סוגר אותם
+const HALO_COLORS = ['#ffffff', '#fff59d', '#111111'];
 const FILL_COLORS = [...COLORS.slice(0, 5), '#ffffff', '#111111'];
 const pct = (v) => Math.round(v * 100) + '%';
-const MKEY = { color: 'mcolor', width: 'mw', tcolor: 'mtcolor', tsize: 'mtsize', op: 'mop' }; // עיצוב מדידה -> מפתח בהעדפות
+const MKEY = { color: 'mcolor', width: 'mw', tcolor: 'mtcolor', tsize: 'mtsize', op: 'mop', halo: 'mhalo' }; // עיצוב מדידה -> מפתח בהעדפות
 const wRound = (v) => (v < 1 ? Math.round(v * 100) / 100 : v < 10 ? Math.round(v * 10) / 10 : v < 30 ? Math.round(v * 2) / 2 : Math.round(v));
 const END_NAMES = { '': 'ללא', arrow: 'חץ פתוח', arrowc: 'חץ מלא', circle: 'עיגול', square: 'ריבוע', diamond: 'מעוין', bar: 'קו ניצב', slash: 'קו נטוי' };
 const isRtlDoc = () => (document.documentElement.getAttribute('dir') || 'rtl') === 'rtl';
@@ -59,6 +62,8 @@ export function installStyle(V) {
           case 'lcolor': return sel.lcolor || null;
           case 'bg': return sel.bg || null;
           case 'bgOp': return sel.bgOp == null ? 1 : sel.bgOp;
+          case 'halo': return sel.halo && sel.halo !== 'none' ? sel.halo : null;
+          case 'haloW': return sel.haloW == null ? 0.16 : sel.haloW;
           case 'bold': case 'italic': case 'underline': case 'strike': return allFm(sel, FM[key]);
           default: return undefined;
         }
@@ -94,6 +99,8 @@ export function installStyle(V) {
             case 'lcolor': if (val) it.lcolor = val; else delete it.lcolor; break;
             case 'bg': if (val) it.bg = val; else delete it.bg; break;
             case 'bgOp': it.bgOp = val; break;
+            case 'halo': if (val) it.halo = val; else delete it.halo; break;
+            case 'haloW': it.haloW = val; break;
             case 'bold': case 'italic': case 'underline': case 'strike': setAllFm(it, FM[key], !!val); break;
             default: break;
           }
@@ -282,9 +289,20 @@ export function installStyle(V) {
       return n && n.nodeType === 1 ? n : null;
     },
     // מפצל את השורה הנוכחית במקום הסמן; השורה החדשה יורשת רשימה ויישור (כמו אנטר בוורד)
+    // העיצוב הפעיל בסמן (מודגש/נטוי/קו תחתון/קו חוצה)
+    typeFmt() { const q = (c) => { try { return document.queryCommandState(c); } catch { return false; } }; return (q('bold') ? 1 : 0) | (q('italic') ? 2 : 0) | (q('underline') ? 4 : 0) | (q('strikeThrough') ? 8 : 0); },
+    // שורה ריקה ששומרת את העיצוב שנבחר, כדי שההקלדה תמשיך איתו. מחזיר את האלמנט שבו צריך להיות הסמן
+    emptyLine(d, m) {
+      let n = document.createElement('br'), inner = null;
+      for (const [bit, tag] of [[8, 's'], [4, 'u'], [2, 'i'], [1, 'b']]) if (m & bit) { const e = document.createElement(tag); e.append(n); inner = inner || e; n = e; }
+      d.replaceChildren(n);
+      return inner || d;
+    },
+    caretAt(el) { const r = document.createRange(), s = window.getSelection(); r.setStart(el, 0); r.collapse(true); s.removeAllRanges(); s.addRange(r); },
     splitLine() {
       const ed = this.inl.ed, sel = window.getSelection();
       if (!sel.rangeCount) return;
+      const m = this.typeFmt();
       if (!sel.isCollapsed) sel.getRangeAt(0).deleteContents();
       const d = this.curLine(ed); if (!d) return;
       const r = sel.getRangeAt(0), tail = document.createRange();
@@ -293,11 +311,12 @@ export function installStyle(V) {
       const nd = document.createElement('div'); nd.setAttribute('dir', 'auto');
       if (d.dataset.l) nd.dataset.l = d.dataset.l; if (d.dataset.a) nd.dataset.a = d.dataset.a;
       nd.append(frag);
-      if (!nd.textContent) nd.replaceChildren(document.createElement('br'));
-      if (!d.textContent) d.replaceChildren(document.createElement('br'));
+      let at = nd;
+      if (!nd.textContent) at = this.emptyLine(nd, m); // העיצוב שנבחר ממשיך גם בשורה החדשה
+      if (!d.textContent) this.emptyLine(d, m);
       d.after(nd);
       this.fixEmptyDirs(ed);
-      const nr = document.createRange(); nr.setStart(nd, 0); nr.collapse(true); sel.removeAllRanges(); sel.addRange(nr);
+      this.caretAt(at); this.refreshFmt();
     },
     insertPlain(txt) {
       const sel = window.getSelection();
@@ -322,6 +341,7 @@ export function installStyle(V) {
         if (!ed.firstChild || ![...ed.childNodes].every((c) => c.nodeType === 1 && c.tagName === 'DIV')) { // הדפדפן השאיר צמתים מחוץ לשורות: עוטפים אותם בשורה
           const tx = this.fmEditorRead(ed); const t = {}; t.text = tx.text; t.fm = tx.fm; if (tx.pf) t.pf = tx.pf.split(',');
           this.fmEditorFill(ed, t);
+          if (!tx.text) this.caretAt(this.emptyLine(ed.firstElementChild, this.inl?.fmt || 0)); // נמחק הכול: ההקלדה הבאה ממשיכה באותו עיצוב
         }
         ed.querySelectorAll(':scope > div').forEach((d) => { if (!d.firstChild) d.append(document.createElement('br')); });
         this.fixEmptyDirs(ed);
@@ -329,6 +349,7 @@ export function installStyle(V) {
       });
       ed.addEventListener('beforeinput', (e) => {
         const t = e.inputType;
+        if (t.startsWith('delete') && ed.textContent) this.inl.fmt = this.typeFmt();
         if (t === 'insertParagraph' || t === 'insertLineBreak') {
           e.preventDefault();
           const d = this.curLine(ed);
@@ -368,11 +389,11 @@ export function installStyle(V) {
       if (!inl) return;
       const it = this.selected;
       if (!it || it.id !== inl.id) return;
-      const s = this.scale, fs = it.fontSize * s, o0 = this.o2d(it.pts[0].x, it.pts[0].y);
+      const s = this.scale, fs = it.fontSize * s, o0 = this.o2d(it.mb ? it.pts[0].x : textBox(it).x0, it.pts[0].y), halo = it.halo && it.halo !== 'none';
       Object.assign(inl.ed.style, {
         left: (this.tx + o0.x * s) + 'px', top: (this.ty + o0.y * s) + 'px', transformOrigin: '0 0', transform: this.rot ? `rotate(${this.rot}deg)` : 'none', // בתצוגה מסובבת העורך מסתובב יחד עם התוכנית
         minWidth: Math.max(fs * 3, 20) + 'px', fontSize: fs + 'px', lineHeight: '1.25', color: it.color || '#111',
-        background: it.bg || 'rgba(255,255,255,.94)',
+        background: it.bg || 'rgba(255,255,255,.94)', paintOrder: 'stroke', webkitTextStroke: halo ? `${fs * (it.haloW == null ? 0.16 : it.haloW)}px ${it.halo}` : '',
       });
     },
     endInline(commit) {
@@ -385,7 +406,8 @@ export function installStyle(V) {
       const it = this.selected;
       if (commit && it && it.id === inl.id && this.canEditItem(it) && (v.text !== it.text || v.fm !== (it.fm || '') || v.pf !== (it.pf ? it.pf.join(',') : ''))) {
         if (this.freshText && this.freshText.id === it.id && v.text && v.text !== this.freshText.ph) this.freshText = null;
-        this.modifySelected((i) => { i.text = v.text; setFm(i, v.fm); if (v.pf) i.pf = v.pf.split(','); else delete i.pf; });
+        this.modifySelected((i) => { textExact(i); i.text = v.text; setFm(i, v.fm); if (v.pf) i.pf = v.pf.split(','); else delete i.pf; });
+        if (prefs.keep) this.keepFromSel();
       } else { this.renderItems(); this.renderProps(); }
     },
 
@@ -418,7 +440,7 @@ export function installStyle(V) {
     colorRow(key, { none = false, palette = COLORS } = {}) {
       const cur = this.getStyle(key);
       const row = h('div', { class: 'st-row' });
-      if (none) row.append(this.swatch(null, cur == null || cur === 'none' || (key === 'bg' && !cur), () => this.setStyle(key, key === 'fill' ? null : key === 'bg' ? '' : 'none'), 'none'));
+      if (none) row.append(this.swatch(null, cur == null || cur === 'none' || !cur, () => this.setStyle(key, key === 'fill' ? null : key === 'bg' || key === 'halo' ? '' : 'none'), 'none'));
       palette.forEach((c) => row.append(this.swatch(c, cur === c, () => this.setStyle(key, c))));
       row.append(this.customColor(key));
       return row;
@@ -489,13 +511,37 @@ export function installStyle(V) {
         h('button', { class: 'icon-btn sm', 'aria-label': tr('סובב 15° עם כיוון השעון'), title: tr('סובב 15° עם כיוון השעון'), onclick: () => apply(cur + 15) }, icon('rotate', 16)));
     },
 
+    // ---------- מקטעים נפתחים בחלונית (כל מקטע נפתח ונסגר בנפרד; המצב נשמר) ----------
+    secOpen(id) { const s = prefs.stSec || {}; return s[id] == null ? SEC_OPEN.has(id) : !!s[id]; },
+    secBox(id, title, ...kids) {
+      const on = this.secOpen(id), body = h('div', { class: 'st-b' + (on ? '' : ' hidden') }, ...kids);
+      const b = h('button', { type: 'button', class: 'st-t', 'data-sec': id, 'aria-expanded': on ? 'true' : 'false', onclick: () => {
+        const v = body.classList.contains('hidden');
+        body.classList.toggle('hidden', !v); b.setAttribute('aria-expanded', v ? 'true' : 'false');
+        prefs.stSec = { ...(prefs.stSec || {}), [id]: v }; savePrefs();
+      } }, h('span', {}, title), icon('chevD', 18));
+      return h('div', { class: 'st-sec' }, b, body);
+    },
+    panelBox(title, body, onClose) {
+      const all = h('button', { class: 'icon-btn sm', type: 'button', 'aria-label': tr('פתח / סגור את כל המקטעים'), title: tr('פתח / סגור את כל המקטעים'), onclick: () => {
+        const bs = [...inner.querySelectorAll('[data-sec]')], open = bs.some((x) => x.getAttribute('aria-expanded') !== 'true');
+        bs.forEach((x) => { if ((x.getAttribute('aria-expanded') === 'true') !== open) x.click(); });
+      } }, icon('list', 16));
+      const inner = h('div', { class: 'st-body' }, ...body);
+      const box = h('div', { class: 'v-style' }, h('div', { class: 'st-head', title: tr('גררו כדי להזיז. לחיצה כפולה מחזירה למקום') }, h('b', {}, title), all, h('button', { class: 'icon-btn sm', 'aria-label': tr('סגור'), onclick: onClose }, icon('x', 18))), inner);
+      // לחיצה על צבע/מקטע בזמן עריכת טקסט על התוכנית לא סוגרת את העורך
+      box.addEventListener('mousedown', (e) => { if (this.inl && e.target.closest('.sw:not(.custom), .st-t')) e.preventDefault(); });
+      this.mid.append(box);
+      makeFloat(box, { key: 'style', handle: '.st-head', resize: true, minW: 190, minH: 90, onSize: (w) => { inner.style.zoom = w ? Math.max(0.65, Math.min(1, w / 290)) : ''; } }); // חלונית קטנה = גם התוכן קטן
+      return box;
+    },
     togglePanel() { this.styleOpen = !this.styleOpen; this.renderProps(); },
 
     // כשחלונית עיצוב פתוחה: מזיזים את התוכנית כך שהפריט הנבחר יישאר גלוי מעל החלונית וראוים השינויים בזמן אמת
     ensureSelVisible() {
       const sel = this.selected, box = this.stylePanel || this.measPanel;
       if (!box) { if (this.bottomPad) { this.bottomPad = 0; this.setView(this.scale, this.tx, this.ty); } return; }
-      if (!sel || !this.page || !sel.pts) return;
+      if (!sel || !this.page || !sel.pts || box.classList.contains('floated')) return; // חלונית שהמשתמש הזיז: לא מזיזים את התוכנית בגללה
       requestAnimationFrame(() => {
         if (!this.selected || this.selected.id !== sel.id || !box.isConnected) return;
         const sr = this.stage.getBoundingClientRect(), pr = box.getBoundingClientRect();
@@ -515,8 +561,8 @@ export function installStyle(V) {
     // ---------- עיצוב מדידה: קו וכיתוב בנפרד ----------
     measGet(k) {
       const sel = this.selected && (isMeas(this.selected.type)) ? this.selected : null, ref = this.refScale();
-      if (sel) return { color: sel.color, width: sel.width * ref, tcolor: sel.tcolor || '#111111', tsize: sel.tsz || Math.round(Math.max(12, Math.min(30, (sel.fontSize || 15 / ref) * this.scale))), op: sel.op == null ? 1 : sel.op }[k];
-      return { color: prefs.mcolor || '#d81b60', width: prefs.mw || 2.5, tcolor: prefs.mtcolor || '#111111', tsize: prefs.mtsize || 15, op: prefs.mop == null ? 1 : prefs.mop }[k];
+      if (sel) return { color: sel.color, width: sel.width * ref, tcolor: sel.tcolor || '#111111', tsize: sel.tsz || Math.round(Math.max(12, Math.min(30, (sel.fontSize || 15 / ref) * this.scale))), op: sel.op == null ? 1 : sel.op, halo: sel.halo || '#ffffff' }[k];
+      return { color: prefs.mcolor || '#d81b60', width: prefs.mw || 2.5, tcolor: prefs.mtcolor || '#111111', tsize: prefs.mtsize || 15, op: prefs.mop == null ? 1 : prefs.mop, halo: prefs.mhalo || '#ffffff' }[k];
     },
     measSet(k, val, live = false) {
       const sel = this.selected && (isMeas(this.selected.type)) ? this.selected : null, ref = this.refScale();
@@ -527,6 +573,7 @@ export function installStyle(V) {
           else if (k === 'width') it.width = val / ref;
           else if (k === 'tcolor') it.tcolor = val;
           else if (k === 'tsize') { it.tsz = val; it.fontSize = val / ref; }
+          else if (k === 'halo') it.halo = val;
           else if (k === 'op') { if (val >= 1) delete it.op; else it.op = val; }
         };
         if (live) this.liveEdit(mut); else this.modifySelected(mut);
@@ -541,13 +588,13 @@ export function installStyle(V) {
       return h('button', { class: 'btn sm' + (this.measOpen ? ' primary' : ''), onclick: () => { this.measOpen = !this.measOpen; this.renderMeasPanel(); } }, icon('sliders', 16), tr('עיצוב מדידה'));
     },
     renderMeasPanel() {
-      const keepTop = this.measPanel ? this.measPanel.scrollTop : 0;
+      const keepTop = this.measPanel ? this.measPanel.querySelector('.st-body').scrollTop : 0;
       if (this.measPanel) { this.measPanel.remove(); this.measPanel = null; }
       const isM = MEAS_TOOLS.has(this.tool) || (this.selected && (isMeas(this.selected.type)));
       if (!this.measOpen || !isM) return;
-      const colorRow = (k) => {
+      const colorRow = (k, pal = COLORS) => {
         const cur = this.measGet(k), row = h('div', { class: 'st-row' });
-        COLORS.forEach((c) => row.append(this.swatch(c, cur === c, () => { this.measSet(k, c); this.renderMeasPanel(); })));
+        pal.forEach((c) => row.append(this.swatch(c, cur === c, () => { this.measSet(k, c); this.renderMeasPanel(); })));
         const inp = h('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(cur || '') ? cur : '#d81b60', 'aria-label': tr('צבע מותאם אישית') });
         inp.addEventListener('input', () => this.measSet(k, inp.value, true));
         inp.addEventListener('change', () => { if (this.selected) this.commitEdit(); else this.measSet(k, inp.value); });
@@ -563,7 +610,6 @@ export function installStyle(V) {
         out.addEventListener('change', () => { const x = parseFloat(out.value); if (x >= 0.05) { r.value = Math.min(max, x); this.measSet(k, x); } });
         return h('label', { class: 'st-slider' }, h('span', {}, ''), r, out);
       };
-      const sec = (title, ...kids) => h('div', { class: 'st-sec' }, h('div', { class: 'st-t' }, title), ...kids);
       const lw = this.logSlider(tr('עובי קו'), { min: 0.05, max: 60, get: () => this.measGet('width'), set: (v, live) => this.measSet('width', v, live) }), ts = num('tsize', 0.3, 60, 0.1);
       ts.firstChild.textContent = tr('גודל כיתוב');
       // שקיפות: חלה על כל המדידה (קו, נקודות, מילוי וכיתוב)
@@ -573,14 +619,13 @@ export function installStyle(V) {
       opR.addEventListener('change', () => { if (this.selected) this.commitEdit(); else this.measSet('op', +opR.value); });
       opOut.addEventListener('change', () => { const x = Math.max(0.05, Math.min(1, parseFloat(opOut.value) / 100)); if (!(x >= 0.05)) return; opR.value = x; opOut.value = Math.round(x * 100); this.measSet('op', x); });
       const opRow = h('label', { class: 'st-slider' }, h('span', {}, tr('שקיפות')), opR, opOut);
-      this.measPanel = h('div', { class: 'v-style' },
-        h('div', { class: 'st-head' }, h('b', {}, this.selected ? tr('עיצוב המדידה הנבחרת') : tr('עיצוב למדידה הבאה')),
-          h('button', { class: 'icon-btn sm', 'aria-label': tr('סגור'), onclick: () => { this.measOpen = false; this.renderMeasPanel(); this.renderProps(); } }, icon('x', 18))),
-        sec(tr('קו המדידה'), colorRow('color'), lw),
-        sec(tr('הכיתוב (המרחק)'), colorRow('tcolor'), ts),
-        sec(tr('כל המדידה'), opRow));
-      this.mid.append(this.measPanel);
-      this.measPanel.scrollTop = keepTop;
+      const haloRow = h('div', { class: 'st-row' }, this.swatch(null, this.measGet('halo') === 'none', () => { this.measSet('halo', 'none'); this.renderMeasPanel(); }, 'none'), ...colorRow('halo', HALO_COLORS).childNodes);
+      this.measPanel = this.panelBox(this.selected ? tr('עיצוב המדידה הנבחרת') : tr('עיצוב למדידה הבאה'), [
+        this.secBox('mline', tr('קו המדידה'), colorRow('color'), lw),
+        this.secBox('mlabel', tr('הכיתוב (המרחק)'), colorRow('tcolor'), ts),
+        this.secBox('mhalo', tr('הילה סביב הכיתוב'), haloRow),
+        this.secBox('mall', tr('כל המדידה'), opRow)], () => { this.measOpen = false; this.renderMeasPanel(); this.renderProps(); });
+      this.measPanel.querySelector('.st-body').scrollTop = keepTop;
     },
 
     // ---------- סרגל מאפיינים ----------
@@ -730,51 +775,48 @@ export function installStyle(V) {
 
     // ---------- פאנל עיצוב מלא ----------
     renderStylePanel() {
-      const keepTop = this.stylePanel ? this.stylePanel.scrollTop : 0; // שומרים את מיקום הגלילה בחלונית כדי שלא תקפוץ לראש בכל שינוי
+      const keepTop = this.stylePanel ? this.stylePanel.querySelector('.st-body').scrollTop : 0; // שומרים את מיקום הגלילה בחלונית כדי שלא תקפוץ לראש בכל שינוי
       if (this.stylePanel) { this.stylePanel.remove(); this.stylePanel = null; }
       this._stKeep = keepTop;
       const { sel, kind, type } = this.styleCtx();
       if (!this.styleOpen || !['shape', 'text', 'hl'].includes(kind)) return;
       const fillable = sel ? canFill(sel) : (type === 'rect' || type === 'ellipse');
-      const sec = (title, ...kids) => h('div', { class: 'st-sec' }, h('div', { class: 'st-t' }, title), ...kids);
+      const sec = (id, title, ...kids) => this.secBox(id, title, ...kids);
       const body = [];
       if (kind === 'shape') {
         if (fillable) {
-          body.push(sec(tr('מילוי'), this.colorRow('fill', { none: true, palette: FILL_COLORS }), this.slider(tr('שקיפות מילוי'), 'fillOp', { min: 0.05, max: 1, step: 0.05, fmt: pct })));
+          body.push(sec('fill', tr('מילוי'), this.colorRow('fill', { none: true, palette: FILL_COLORS }), this.slider(tr('שקיפות מילוי'), 'fillOp', { min: 0.05, max: 1, step: 0.05, fmt: pct })));
         }
-        body.push(sec(fillable ? tr('קו מסביב') : tr('צבע'), this.colorRow('color', { none: fillable }),
+        body.push(sec('color', fillable ? tr('קו מסביב') : tr('צבע'), this.colorRow('color', { none: fillable }),
           this.slider(tr('שקיפות קו'), 'op', { min: 0.05, max: 1, step: 0.05, fmt: pct }),
           this.logSlider(tr('עובי'), { min: 0.1, max: 100, get: () => this.getStyle('width'), set: (v, live) => this.setStyle('width', v, live) })),
-          ...(sel && sel.exc ? [sec(tr('תווית החריג (מספר וכותרת)'),
+          ...(sel && sel.exc ? [sec('exclbl', tr('תווית החריג (מספר וכותרת)'),
             h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: this.getStyle('lbl'), onchange: (e) => this.setStyle('lbl', e.target.checked) }), tr('הצג את התווית על התוכנית')),
             this.logSlider(tr('גודל'), { min: 1, max: 200, get: () => this.getStyle('lsize'), set: (v, live) => this.setStyle('lsize', v, live) }),
             h('div', { class: 'st-row' }, h('span', { class: 'st-l' }, tr('צבע')),
               h('button', { class: 'btn sm' + (this.getStyle('lcolor') ? '' : ' primary'), onclick: () => this.setStyle('lcolor', null) }, tr('לפי הסטטוס')),
               ...['#e53935', '#fb8c00', '#43a047', '#1e88e5', '#111111'].map((c) => this.swatch(c, this.getStyle('lcolor') === c, () => this.setStyle('lcolor', c))), this.customColor('lcolor')))] : []),
-          ...(this.endsCtx() ? [sec(tr('קצוות הקו'), h('div', { class: 'st-row' }, h('span', { class: 'st-l' }, tr('התחלה')), ...this.endOpts(0)), h('div', { class: 'st-row' }, h('span', { class: 'st-l' }, tr('סוף')), ...this.endOpts(1)))] : []));
+          ...(this.endsCtx() ? [sec('ends', tr('קצוות הקו'), h('div', { class: 'st-row' }, h('span', { class: 'st-l' }, tr('התחלה')), ...this.endOpts(0)), h('div', { class: 'st-row' }, h('span', { class: 'st-l' }, tr('סוף')), ...this.endOpts(1)))] : []));
       } else if (kind === 'hl') {
-        body.push(sec(tr('הדגשה'), this.colorRow('color'), this.slider(tr('שקיפות'), 'fillOp', { min: 0.05, max: 1, step: 0.05, fmt: pct })));
+        body.push(sec('hl', tr('הדגשה'), this.colorRow('color'), this.slider(tr('שקיפות'), 'fillOp', { min: 0.05, max: 1, step: 0.05, fmt: pct })));
       } else if (kind === 'text') {
-        body.push(sec(tr('סגנון'), h('div', { class: 'st-row' }, ...this.fmtRow())));
-        if (sel) body.push(sec(tr('פסקה'), h('div', { class: 'st-row' }, ...this.blockRow())));
-        body.push(sec(tr('טקסט'), this.colorRow('color'), this.slider(tr('שקיפות טקסט'), 'op', { min: 0.05, max: 1, step: 0.05, fmt: pct })));
-        body.push(sec(tr('רקע לטקסט'), this.colorRow('bg', { none: true, palette: ['#fff59d', '#ffffff', '#ffcc80', '#a5d6a7', '#90caf9', '#f48fb1', '#111111'] }), this.slider(tr('שקיפות רקע'), 'bgOp', { min: 0.1, max: 1, step: 0.05, fmt: pct })));
+        body.push(sec('fmt', tr('סגנון'), h('div', { class: 'st-row' }, ...this.fmtRow())));
+        if (sel) body.push(sec('para', tr('פסקה'), h('div', { class: 'st-row' }, ...this.blockRow())));
+        body.push(sec('color', tr('טקסט'), this.colorRow('color'), this.slider(tr('שקיפות טקסט'), 'op', { min: 0.05, max: 1, step: 0.05, fmt: pct })));
+        body.push(sec('bg', tr('רקע לטקסט'), this.colorRow('bg', { none: true, palette: ['#fff59d', '#ffffff', '#ffcc80', '#a5d6a7', '#90caf9', '#f48fb1', '#111111'] }), this.slider(tr('שקיפות רקע'), 'bgOp', { min: 0.1, max: 1, step: 0.05, fmt: pct })));
+        body.push(sec('halo', tr('הילה סביב הטקסט'), this.colorRow('halo', { none: true, palette: HALO_COLORS }), this.slider(tr('עובי ההילה'), 'haloW', { min: 0.02, max: 0.6, step: 0.01, fmt: pct })));
         if (sel) {
           const num = h('input', { type: 'number', class: 'num sz', min: 2, max: 2000, step: 1, value: Math.round(sel.fontSize), 'aria-label': tr('גודל טקסט') });
           const range = h('input', { type: 'range', min: 4, max: 400, step: 1, value: Math.min(400, Math.round(sel.fontSize)), 'aria-label': tr('גודל טקסט') });
           range.addEventListener('input', () => { num.value = range.value; this.setStyle('size', +range.value, true); });
           range.addEventListener('change', () => this.commitEdit());
           num.addEventListener('change', () => { const v = parseFloat(num.value); if (v >= 2) this.setStyle('size', v); });
-          body.push(sec(tr('גודל טקסט (ביחידות העמוד – כך יודפס)'), h('div', { class: 'st-row' }, range, num),
+          body.push(sec('size', tr('גודל טקסט (ביחידות העמוד – כך יודפס)'), h('div', { class: 'st-row' }, range, num),
             h('p', { class: 'hint' }, tr('אפשר גם: צביטה עם שתי אצבעות על הטקסט, או גרירת העיגול בפינה.'))));
         } else body.push(h('p', { class: 'hint' }, tr('את גודל הטקסט משנים אחרי ההוספה.')));
       }
-      const box = h('div', { class: 'v-style' },
-        h('div', { class: 'st-head' }, h('b', {}, sel ? tr('עיצוב הפריט הנבחר') : tr('עיצוב לציור הבא')),
-          h('button', { class: 'icon-btn sm', 'aria-label': tr('סגור'), onclick: () => { this.styleOpen = false; this.renderProps(); } }, icon('x', 18))),
-        ...body);
-      this.mid.append(box);
-      box.scrollTop = this._stKeep || 0;
+      const box = this.panelBox(sel ? tr('עיצוב הפריט הנבחר') : tr('עיצוב לציור הבא'), body, () => { this.styleOpen = false; this.renderProps(); });
+      box.querySelector('.st-body').scrollTop = this._stKeep || 0;
       this.stylePanel = box;
     },
   });

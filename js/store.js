@@ -607,7 +607,7 @@ async function pump() {
 export async function reindexAll() {
   for (const v of P.versions.values()) { v.indexed = false; }
   await db.putMany('versions', [...P.versions.values()]);
-  const keep = (await db.getAll('textindex')).filter((r) => r.ocr || r.shxFix); // תוצאות OCR נשמרות
+  const keep = (await db.getAll('textindex')).filter((r) => r.ocr || r.shxFix || r.regs); // תוצאות OCR נשמרות
   await db.run(['textindex'], 'readwrite', async (t) => { t.objectStore('textindex').clear(); });
   if (keep.length) await db.putMany('textindex', keep);
   for (const v of P.versions.values()) if (!v.broken) enqueueIndex(v.id);
@@ -630,7 +630,7 @@ async function indexVersion(vid) {
     pg.cleanup();
     chars += text.length;
     const old = await db.get('textindex', `${vid}:${i}`).catch(() => null);
-    if (old && old.shxFix) rows.push({ ...old, base: text, text: (text + ' ' + old.shxFix.map((f) => f.t).join(' ')).trim() }); // טקסט SHX ששוחזר ב-OCR נשמר
+    if (old && (old.shxFix || old.regs)) rows.push({ ...old, base: text, text: [text, ...(old.shxFix || []).map((f) => f.t), ...(old.regs || []).map((f) => f.t)].join(' ').trim() }); // טקסט SHX ששוחזר ב-OCR נשמר
     else if (text) rows.push({ id: `${vid}:${i}`, versionId: vid, planId: v.planId, page: i, text });
     if (rows.length >= 10) { await db.putMany('textindex', rows); rows = []; }
   }

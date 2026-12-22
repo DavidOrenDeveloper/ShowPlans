@@ -15,9 +15,10 @@ import { h, icon, uid, clamp, clone, fmtDate, natural } from './util.js';
 import {
   svg, LAYER_OF, RECT_TYPES, dist, drawItem, hitItem, handlesOf, boundsOf, corners, textBox,
   paperName, mpuFromRatio, fmtLen, kindOf, isMeas, MEAS_TOOLS, measureValue,
-  canRotate, rotHandle, rotCenter, rotateItem, itemAngle, rotCorners, rotPt, rotPivot, itemRot, BOX_ROT, END_TYPES, normDeg,
+  canRotate, rotHandle, rotCenter, rotateItem, itemAngle, rotCorners, rotPt, rotPivot, itemRot, BOX_ROT, END_TYPES, normDeg, selFrame, inFrame, frameEls,
 } from './markup.js';
 import { APP_VERSION } from './version.js';
+import { makeFloat, grip } from './float.js';
 import { recognize, snapAngle } from './shape-recog.js';
 const LINE_TOOLS = new Set(['line', 'arrow', 'measure', 'calibrate']);
 const AIM_TOOLS = new Set(['measure', 'calibrate', 'area', 'polyline', 'path', 'arc', 'circle']);
@@ -179,7 +180,7 @@ class Viewer {
 
     this.zoomLabel = h('button', { class: 'zl', onclick: () => this.setZoom100() }, '100%');
     const zbtn = (ic, label, dir) => { const b = btn(ic, label, () => {}); b.onclick = null; this.holdZoom(b, dir); return b; };
-    this.zoomBar = h('div', { class: 'v-zoom v-float' },
+    this.zoomBar = h('div', { class: 'v-zoom v-float' }, grip(),
       zbtn('zoomIn', tr('הגדל (לחיצה ארוכה = הגדלה רציפה)'), 1),
       this.zoomLabel,
       zbtn('zoomOut', tr('הקטן (לחיצה ארוכה = הקטנה רציפה)'), -1),
@@ -190,7 +191,7 @@ class Viewer {
       this.contBtn = btn('scroll', tr('גלילה רציפה (עמודים ברצף) / עמוד בודד'), () => this.setCont(!this.cont)));
 
     this.pageLabel = h('button', { class: 'pl', onclick: () => this.pagePrompt() }, '1 / 1');
-    this.pageBar = h('div', { class: 'v-pages v-float' },
+    this.pageBar = h('div', { class: 'v-pages v-float' }, grip(),
       btn(CHEV_BACK, tr('עמוד קודם'), () => this.goPage(this.pageNum - 1)),
       this.pageLabel,
       btn(CHEV_FWD, tr('עמוד הבא'), () => this.goPage(this.pageNum + 1)));
@@ -204,7 +205,7 @@ class Viewer {
     this.exitImm = h('button', { class: 'v-exit-imm', 'aria-label': tr('הצג סרגלים'), onclick: () => this.el.classList.remove('immersive') }, icon('chevD'));
 
     this.sbarLabel = h('span', { class: 'sl' }, '');
-    this.sbar = h('div', { class: 'v-sbar v-float hidden' },
+    this.sbar = h('div', { class: 'v-sbar v-float hidden' }, grip(),
       btn('chevU', tr('תוצאה קודמת'), () => this.gotoMatch(this.search.idx - 1)),
       this.sbarLabel,
       btn('chevD', tr('תוצאה הבאה'), () => this.gotoMatch(this.search.idx + 1)),
@@ -221,6 +222,9 @@ class Viewer {
     this.el = h('div', { class: 'viewer' }, this.topbar, this.pickBar, this.mid,
       this.cmpBar, this.props, this.toolbar, this.exitImm, this.exitFs, this.fsToolsBtn, this.fsCmpBtn);
     this.root.append(this.el);
+    makeFloat(this.zoomBar, { key: 'zoom', handle: '.fl-grip' }); makeFloat(this.pageBar, { key: 'pages', handle: '.fl-grip' });
+    makeFloat(this.sbar, { key: 'sbar', handle: '.fl-grip' }); makeFloat(this.regionBar, { key: 'region', handle: '.fl-grip' });
+    makeFloat(this.panel, { key: 'panel', handle: '.pn-head', resize: true, minW: 230, minH: 160 });
     this.el.classList.toggle('cont', !!this.cont); this.contBtn.classList.toggle('on', !!this.cont);
     this.fsBtn.classList.add('only-single'); this.splitBtn.classList.add('only-single');
     if (this.host) { // תצוגה בתוך פיצול: הסרגל התחתון משותף ויושב אצל המארח, ונכנסים אליו כשהתצוגה פעילה
@@ -413,6 +417,7 @@ class Viewer {
   doResize() {
     const w = this.W, hh = this.H;
     this.measure();
+    this.el.querySelectorAll('.floated').forEach((x) => x._place?.());
     if (w === this.W && hh === this.H) return;
     if (!this.page) return;
     if (this.fitMode) this.fit(this.fitMode); else this.setView(this.scale, this.tx, this.ty);
@@ -874,6 +879,7 @@ class Viewer {
     if (this.pinch && this.ptrs.size >= 2) { this.doPinch(); return; }
     const g = this.gesture;
     if (!g) {
+      if (e.pointerType === 'mouse' && this.page) this.hoverCursor(this.toPage(pt));
       if (this.draft && (this.draft.wait || POLY_TYPES.has(this.draft.type))) {
         this.draft.hover = this.orthoPt(this.toPage(pt)); this.renderDraft();
         if (!forced && e.pointerType !== 'touch') { this._hov = this._hov || {}; this._hov.pt = pt; this.edgeCheck(this._hov, pt); }
@@ -1185,7 +1191,7 @@ class Viewer {
       const sel = this.selected, canEdit = this.canEditItem(sel);
       const hd = canEdit && this.hitHandle(p0);
       if (hd) { this.gesture = this.handleGesture(hd, { id: e.pointerId, sx: pt.x, sy: pt.y, moved: false, t: performance.now() }, p0); return; }
-      if (canEdit && this.autoSel !== sel.id && hitItem(sel, p0, 18 / this.scale)) { this.gesture = { id: e.pointerId, sx: pt.x, sy: pt.y, moved: false, t: performance.now(), type: 'move', p0, before: clone(sel), wasSel: true }; return; }
+      if (canEdit && this.grabs(sel, p0)) { this.gesture = { id: e.pointerId, sx: pt.x, sy: pt.y, moved: false, t: performance.now(), type: 'move', p0, before: clone(sel), wasSel: true }; return; }
       const fs = this.autoSel && sel.id === this.autoSel;
       this.select(null);
       if (fs) this.dropFreshText(sel);
@@ -1205,8 +1211,9 @@ class Viewer {
         const stack = this.hitAll(p);
         this._selPt = p;
         const cur = this.selected && stack.find((x) => x.id === this.selected.id);
-        const it = cur || stack[0]; // נגיעה על הפריט שכבר נבחר משאירה אותו; נגיעה חוזרת ללא הזזה עוברת לסימן שמתחתיו
-        if (it) { if (it !== this.selected) this.select(it); this.gesture = { ...base, type: 'move', p0: p, before: clone(it), stack, cyc: !!cur && stack.length > 1, ro: !this.canEditItem(it), wasSel: !!cur }; return; }
+        const it = cur || stack[0] || (this.selected && this.grabs(this.selected, p) ? this.selected : null); // נגיעה על הפריט שכבר נבחר משאירה אותו; נגיעה חוזרת ללא הזזה עוברת לסימן שמתחתיו
+        const was = this.selected;
+        if (it) { if (it !== this.selected) this.select(it); this.gesture = { ...base, type: 'move', p0: p, before: clone(it), stack, cyc: !!cur && stack.length > 1, ro: !this.canEditItem(it), wasSel: it === was }; return; }
         this.select(null);
         this.gesture = { type: 'pan', id: e.pointerId, x: pt.x, y: pt.y, sx: pt.x, sy: pt.y, t0: performance.now(), moved: false, mouse: e.pointerType === 'mouse' };
         return;
@@ -1468,8 +1475,8 @@ class Viewer {
     };
     const kind = kindOf(type);
     if (kind === 'text') {
-      it.color = prefs.tcolor; it.op = prefs.top; if (prefs.tbg) { it.bg = prefs.tbg; it.bgOp = prefs.tbgop; } it.text = d.text || ''; it.fontSize = prefs.tsize / sc; it.width = 1 / sc;
-      { const fb = (prefs.tbold ? 1 : 0) | (prefs.titalic ? 2 : 0) | (prefs.tunder ? 4 : 0) | (prefs.tstrike ? 8 : 0); if (fb && it.text) it.fm = fb.toString(16).repeat(it.text.length); }
+      it.color = prefs.tcolor; it.op = prefs.top; if (prefs.tbg) { it.bg = prefs.tbg; it.bgOp = prefs.tbgop; } if (prefs.thalo) { it.halo = prefs.thalo; it.haloW = prefs.thalow; } it.mb = 1; it.text = d.text || ''; it.fontSize = prefs.tsize / sc; it.width = 1 / sc;
+      { const fb = (prefs.tbold ? 1 : 0) | (prefs.titalic ? 2 : 0) | (prefs.tunder ? 4 : 0) | (prefs.tstrike ? 8 : 0); if (fb && it.text) it.fm = fb.toString(16).repeat(it.text.length); if (!preview && !prefs.keep) { prefs.tbold = prefs.titalic = prefs.tunder = prefs.tstrike = false; savePrefs(); } } // מודגש/נטוי שנבחרו לפני ההוספה חלים על הטקסט הזה בלבד
     } else if (kind === 'hl') {
       it.color = prefs.hcolor; it.fillOp = prefs.hop; it.width = 1 / sc;
     } else if (kind === 'shape') {
@@ -1484,7 +1491,7 @@ class Viewer {
     }
     if (isMeas(type)) {
       const ref = this.refScale();
-      it.color = prefs.mcolor || '#d81b60'; it.width = (prefs.mw || 2.5) / ref; it.fontSize = 15 / ref; it.tcolor = prefs.mtcolor || '#111111'; if (prefs.mop != null && prefs.mop < 1) it.op = prefs.mop;
+      it.color = prefs.mcolor || '#d81b60'; it.width = (prefs.mw || 2.5) / ref; it.fontSize = 15 / ref; it.tcolor = prefs.mtcolor || '#111111'; if (prefs.mop != null && prefs.mop < 1) it.op = prefs.mop; if (prefs.mhalo) it.halo = prefs.mhalo;
       if (prefs.mtsize) { it.tsz = prefs.mtsize; it.fontSize = prefs.mtsize / ref; }
       if (this.measTitle && prefs.mtkeep !== false) it.title = this.measTitle;
       if (type === 'path' && prefs.mseg) it.seg = 1;
@@ -1581,7 +1588,20 @@ class Viewer {
     this.select(nx);
     UI.toast(tr('נבחר סימן {0} מתוך {1} במקום הזה', ((i + 1) % list.length) + 1, list.length), { ms: 1400 });
   }
+  // האם הנקודה בתוך מסגרת הבחירה (כל השטח שלה תופס את הסימון)
+  selPad() { return (this._ptrType === 'touch' ? 13 : 8) / this.scale; }
+  // סימון שזה עתה צויר: קו, חץ וטקסט נתפסים מיד. עט, מדידות וצורות סגורות – רק אחרי בחירה, כדי שאפשר יהיה להמשיך לצייר מעליהם ובתוכם
+  canGrab(it) { return this.canEditItem(it) && (this.autoSel !== it.id || this.tool === 'select' || it.type === 'line' || it.type === 'arrow' || it.type === 'text'); }
+  grabs(it, p) { return this.canGrab(it) && inFrame(selFrame(it, this.selPad()), p); }
+  // סמן העכבר מראה מה תעשה לחיצה: הזזה בתוך המסגרת, ידית לשינוי צורה/סיבוב
+  hoverCursor(p) {
+    const it = this.selected;
+    let c = '';
+    if (it && !this.draft && !this.inl && this.tool !== 'pan' && this.tool !== 'textsel') { const hd = this.canEditItem(it) && this.hitHandle(p); c = hd ? 'pointer' : this.grabs(it, p) ? 'move' : ''; }
+    if (this._cur !== c) { this._cur = c; this.stage.style.cursor = c; }
+  }
   hitHandle(p) {
+    if (this.inl) return null;
     const tol = (this._ptrType === 'touch' ? 24 : 16) / this.scale, it = this.selected;
     const hd = handlesOf(it).find((q) => Math.hypot(q.x - p.x, q.y - p.y) <= tol);
     if (hd) return hd;
@@ -1598,10 +1618,9 @@ class Viewer {
   renderSel() {
     this.gSel.textContent = '';
     const it = this.selected;
-    if (!it) return;
-    const sc = this.scale, pad = 6 / sc, dash = { fill: 'none', stroke: '#1d4e89', 'stroke-width': 1.5 / sc, 'stroke-dasharray': `${5 / sc} ${4 / sc}` };
-    if (itemRot(it)) this.gSel.append(svg('polygon', { points: rotCorners(it, pad).map((q) => `${q.x},${q.y}`).join(' '), ...dash })); // מסגרת מסובבת יחד עם הסימון
-    else { const b = boundsOf(it); this.gSel.append(svg('rect', { x: b.x0 - pad, y: b.y0 - pad, width: b.x1 - b.x0 + pad * 2, height: b.y1 - b.y0 + pad * 2, ...dash })); }
+    if (!it || (this.inl && this.inl.id === it.id)) return; // בזמן עריכה המסגרת היחידה היא של העורך עצמו
+    const sc = this.scale;
+    this.gSel.append(...frameEls(selFrame(it, this.selPad()), sc, { grab: this.canGrab(it) }));
     const editable = this.canEditItem(it);
     if (editable && canRotate(it)) { // ידית סיבוב: עיגול עם חץ מעוגל מעל הסימון
       const r = rotHandle(it, sc), R = 11 / sc, k = 5.2 / sc;
@@ -1978,7 +1997,7 @@ class Viewer {
     this.panelMode = mode;
     this.updateSearchBar();
     this.panel.classList.remove('hidden');
-    this.panel.textContent = '';
+    this.panel.querySelectorAll(':scope > :not(.fl-size)').forEach((x) => x.remove());
     const close = h('button', { class: 'icon-btn', 'aria-label': tr('סגור'), onclick: () => this.closePanel() }, icon('x'));
     if (mode === 'pages') {
       this.panel.append(h('div', { class: 'pn-head' }, h('b', {}, tr('עמודים')), close));
@@ -2011,11 +2030,12 @@ class Viewer {
       this.pushSearch();
     }
     this.el.classList.add('panel-open');
+    this.panel._place?.();
   }
   updateSearchBar() {
     const s = this.search;
     const show = !!(s && s.matches.length) && this.panelMode !== 'search';
-    this.sbar.classList.toggle('hidden', !show);
+    this.sbar.classList.toggle('hidden', !show); if (show) this.sbar._place?.();
     if (show) this.sbarLabel.textContent = tr('{0} / {1}{2} · עמוד {3}', s.idx + 1, s.matches.length, s.matches.length >= 500 ? '+' : '', s.matches[s.idx]?.page ?? '');
   }
   pushSearch() { if (!this._sPush) { try { history.pushState({ vsearch: 1 }, ''); this._sPush = true; } catch { /* ignore */ } } }
@@ -2097,13 +2117,15 @@ class Viewer {
     const vp = page.getViewport({ scale: 1 });
     let text = '';
     const ranges = [];
+    const itRect = (it) => { if (!it.str.trim()) return null; const t = it.transform, hh = it.height || Math.hypot(t[2], t[3]), [a, b] = vp.convertToViewportPoint(t[4], t[5] - hh * 0.2), [c, d] = vp.convertToViewportPoint(t[4] + it.width, t[5] + hh * 0.95); return { x: Math.min(a, c), y: Math.min(b, d), w: Math.abs(c - a), h: Math.abs(d - b) }; };
     for (const it of tc.items) {
       if (typeof it.str !== 'string') continue;
       ranges.push({ start: text.length, end: text.length + it.str.length, it });
       text += it.str + (it.hasEOL ? ' ' : '');
     }
     // SHX: כל מילה עם מלבן משלה. טקסט פגום ששוחזר ב-OCR (row.shxFix) נכנס במקומו
-    const fixes = (row && row.shxFix) || [];
+    const regs = (row && row.regs) || [], covered = (r) => regs.some((q) => q.x + q.w / 2 >= r.x && q.x + q.w / 2 <= r.x + r.w && q.y + q.h / 2 >= r.y && q.y + q.h / 2 <= r.y + r.h);
+    const fixes = ((row && row.shxFix) || []).filter((f) => !covered(f)); // אזור שזוהה ידנית גובר על השחזור האוטומטי
     const addWords = (it, str) => {
       if (!str) return;
       if (text && !/\s$/.test(text)) text += ' ';
@@ -2113,7 +2135,14 @@ class Viewer {
     };
     for (const it of shx) if (it.str) addWords(it, it.str);
     for (const f of fixes) addWords(f, f.t);
-    const bad = shx.filter((it) => it.bad && !fixes.some((f) => Math.abs(f.x - it.x) < 1 && Math.abs(f.y - it.y) < 1));
+    const mid = regs.length ? [...ranges] : [];
+    for (const q of regs) { // אזורים שזוהו ידנית (בלי לכפול מילים שכבר קיימות בקובץ כטקסט)
+      const cx = q.x + q.w / 2, cy = q.y + q.h / 2;
+      if (mid.some((g) => { const r = g.r || itRect(g.it); return r && cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h; })) continue;
+      if (text && !/\s$/.test(text)) text += ' ';
+      ranges.push({ start: text.length, end: text.length + q.t.length, r: { x: q.x, y: q.y, w: q.w, h: q.h } }); text += q.t + ' ';
+    }
+    const bad = shx.filter((it) => it.bad && !covered(it) && !fixes.some((f) => Math.abs(f.x - it.x) < 1 && Math.abs(f.y - it.y) < 1));
     const mc = document.createElement('canvas').getContext('2d');
     const RTL = /[\u0590-\u08FF]/;
     // חלק יחסי של רוחב המחרוזת עד אינדקס n (לפי מדידת פונט אמיתית, לא לפי מספר תווים)
@@ -2237,7 +2266,7 @@ class Viewer {
     const choose = (pages, fixPages) => { m.close(); this.runOcr(vid, pages, fixPages); };
     const lines = fix.reduce((a, f) => a + f.n, 0);
     const txt = [];
-    if (r.need.length) txt.push(tr('נמצאו {0} עמודים בלי טקסט (סרוקים כתמונה) מתוך {1}. הזיהוי רץ במכשיר (עברית ואנגלית), בלי לשלוח כלום החוצה, ולוקח כמה שניות עד חצי דקה לעמוד בטלפון. הקובץ עצמו לא משתנה. הדיוק תלוי באיכות הסריקה – בכתב יד ובשרטוטים מסובכים הוא נמוך.', r.need.length, r.total));
+    if (r.need.length) txt.push(tr('נמצאו {0} עמודים בלי טקסט (סרוקים כתמונה) מתוך {1}. הזיהוי רץ במכשיר (עברית ואנגלית), בלי לשלוח כלום החוצה, ולוקח מכמה שניות ועד כמה דקות לעמוד (גיליון גדול בטלפון לוקח יותר). הקובץ עצמו לא משתנה. הדיוק תלוי באיכות הסריקה – בכתב יד ובשרטוטים מסובכים הוא נמוך.', r.need.length, r.total));
     if (fix.length) txt.push(tr('בקובץ יש טקסט של AutoCAD בגופן SHX עברי ישן, ש-AutoCAD שמר בקובץ בצורה פגומה (חלק מהאותיות חסרות): {0} שורות ב-{1} עמודים. אי אפשר לחפש או לבחור אותו עד שמשחזרים אותו. השחזור מזהה (OCR) רק את השורות האלה, במכשיר ובלי לשלוח כלום החוצה. הקובץ עצמו לא משתנה. כדאי לבדוק את התוצאה – הזיהוי לא מושלם.', lines, fix.length));
     info.textContent = txt.join('\n\n');
     info.style.whiteSpace = 'pre-line';
@@ -2251,11 +2280,11 @@ class Viewer {
   async runOcr(vid, pages, fixPages = []) {
     let cancel = false;
     const status = h('p', { class: 'msg' }, tr('טוען רכיבי זיהוי (בפעם הראשונה זה לוקח קצת)…'));
-    const m = UI.openModal({ title: tr('מזהה טקסט…'), body: status, cancelable: false, buttons: [{ text: tr('עצור'), value: false, onClick: () => { cancel = true; status.textContent = tr('עוצר אחרי העמוד הנוכחי…'); return false; } }] });
+    const m = UI.openModal({ title: tr('מזהה טקסט…'), body: status, cancelable: false, buttons: [{ text: tr('עצור'), value: false, onClick: () => { cancel = true; status.textContent = tr('עוצר…'); return false; } }] });
     try {
       const res = pages.length ? await OCR.ocrVersion(vid, pages, {
         isCancelled: () => cancel || this.dead,
-        onProgress: (p) => { if (p.page) status.textContent = tr('מזהה עמוד {0} ({1} מתוך {2})…', p.page, p.done + 1, p.total); },
+        onProgress: (p) => { if (p.page) status.textContent = tr('מזהה עמוד {0} ({1} מתוך {2}) · {3}%', p.page, p.done + 1, p.total, Math.round((p.part || 0) * 100)); },
       }) : { found: 0 };
       const fx = fixPages.length && !cancel && !this.dead ? await OCR.fixShxVersion(vid, fixPages, {
         isCancelled: () => cancel || this.dead,

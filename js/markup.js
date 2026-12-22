@@ -155,12 +155,65 @@ export function rotateItem(before, delta) {
 }
 // ידית הסיבוב: מעל הסימון (במערכת הצירים שלו). sc = פיקסלים ליחידת עמוד
 export function rotHandle(it, sc) {
+  if (THIN.has(it.type)) { // קו / חץ / עט: הידית יוצאת מהנקודה הגבוהה ביותר של הקו עצמו (המסגרת צמודה לקו)
+    const q = it.type === 'line' || it.type === 'arrow' ? { x: (it.pts[0].x + it.pts[1].x) / 2, y: (it.pts[0].y + it.pts[1].y) / 2 } : it.pts.reduce((a, b) => (b.y < a.y ? b : a));
+    const R = frameR(it) + 9 / sc;
+    if (q.m === undefined && (it.type === 'line' || it.type === 'arrow')) { // ניצב לקו, לצד העליון
+      const [a, b] = it.pts, l = dist(a, b) || 1; let nx = -(b.y - a.y) / l, ny = (b.x - a.x) / l;
+      if (ny > 0 || (ny === 0 && nx < 0)) { nx = -nx; ny = -ny; }
+      return { base: { x: q.x + nx * R, y: q.y + ny * R }, x: q.x + nx * (R + 26 / sc), y: q.y + ny * (R + 26 / sc) };
+    }
+    return { base: { x: q.x, y: q.y - R }, x: q.x, y: q.y - R - 26 / sc };
+  }
   const b = rawBounds(it), off = 34 / sc, cx = (b.x0 + b.x1) / 2;
   const base = { x: cx, y: b.y0 - 7 / sc }, hd = { x: cx, y: b.y0 - off };
   const R = itemRot(it);
   if (!R) return { base, x: hd.x, y: hd.y };
   const c = rotPivot(it), q = rotPt(hd, c, R);
   return { base: rotPt(base, c, R), x: q.x, y: q.y };
+}
+
+// ---------- מסגרת הבחירה ----------
+// צמודה לסימון, וכל השטח שלה תופס אותו: קו/חץ/מדידה = מלבן צר לאורך הקו; עט/מסלול = רצועה לאורך הקו; צורה סגורה = המלבן שלה
+const THIN = new Set(['line', 'arrow', 'pen', 'polyline']);
+function frameR(it) { // חצי הרוחב של הסימון עצמו (כולל ראש החץ, הקצוות וסימני המדידה)
+  const w = isNoStroke(it) ? 0 : it.width || 0;
+  if (it.type === 'arrow') return Math.max(w / 2, Math.min(dist(it.pts[0], it.pts[1]) * 0.6, w * 5) * 0.5);
+  if (it.type === 'measure') return w * 3.5;
+  if (it.type === 'path' || it.type === 'area') return w * 1.2;
+  return it.ls || it.le ? Math.max(w / 2, endSize(w) * 0.6) : w / 2;
+}
+// pad = מרווח ביחידות עמוד. מחזיר { poly } או { tube, R, closed }
+export function selFrame(it, pad) {
+  const R = frameR(it) + pad, p = it.pts;
+  if (it.type === 'line' || it.type === 'arrow' || it.type === 'measure') {
+    const [a, b] = p, l = dist(a, b) || 1, ux = (b.x - a.x) / l, uy = (b.y - a.y) / l, e = pad + (it.width || 0) / 2;
+    const q = (o, s, t) => ({ x: o.x + ux * s - uy * t, y: o.y + uy * s + ux * t });
+    return { poly: [q(a, -e, -R), q(b, e, -R), q(b, e, R), q(a, -e, R)] };
+  }
+  if (it.type === 'pen' || it.type === 'polyline') return { tube: p, R, closed: !!it.closed };
+  if (it.type === 'path') return { tube: pathSample(p), R };
+  if (it.type === 'area') return { tube: p, R, closed: true };
+  return { poly: rotCorners(it, pad + (it.type === 'text' || it.type === 'highlight' ? 0 : (it.width || 0) / 2)) };
+}
+export function inFrame(fr, p) {
+  if (fr.poly) return inPoly(p, fr.poly);
+  const q = fr.tube;
+  if (fr.closed && q.length > 2 && inPoly(p, q)) return true;
+  for (let i = 1; i < q.length + (fr.closed ? 1 : 0); i++) if (distSeg(p, q[i - 1], q[i % q.length]) <= fr.R) return true;
+  return false;
+}
+let frameNo = 0;
+// ציור המסגרת. fill = השטח תופס את הסימון (גוון קל)
+export function frameEls(fr, sc, { grab = false, color = '#1d4e89' } = {}) {
+  const lw = 1.5 / sc, tint = grab ? 0.07 : 0;
+  if (fr.poly) return [svg('polygon', { points: fr.poly.map((q) => `${q.x},${q.y}`).join(' '), fill: color, 'fill-opacity': tint, stroke: color, 'stroke-width': lw, 'stroke-dasharray': `${5 / sc} ${4 / sc}`, 'data-frame': 1 })];
+  const d = 'M' + fr.tube.map((q) => `${q.x} ${q.y}`).join(' L') + (fr.closed ? ' Z' : ''), id = 'selm' + (++frameNo), b = bbox(fr.tube), m = fr.R * 2;
+  const box = { x: b.x0 - m, y: b.y0 - m, width: b.x1 - b.x0 + 2 * m, height: b.y1 - b.y0 + 2 * m };
+  const band = (w, c, o = 1) => svg('path', { d, stroke: c, 'stroke-width': w, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', fill: fr.closed ? c : 'none', opacity: o });
+  const mask = svg('mask', { id, maskUnits: 'userSpaceOnUse', ...box }, svg('rect', { ...box, fill: '#fff' }), band(Math.max(0, fr.R * 2 - lw * 2), '#000'));
+  const line = band(fr.R * 2, color, 0.75); line.setAttribute('mask', `url(#${id})`); line.setAttribute('data-frame', 1);
+  return [mask, line, ...(tint ? [band(fr.R * 2, color, tint)] : [])];
 }
 
 // ---------- קצוות לקו (חץ, עיגול, ריבוע…) כמו ב-Foxit ----------
@@ -302,14 +355,54 @@ export function linePrefixes(it) {
   return arr.map((x) => { if (x.l === 'n') { k++; return k + '. '; } k = 0; return x.l === 'b' ? '\u2022 ' : ''; });
 }
 const decoOf = (m) => [m & 4 ? 'underline' : '', m & 8 ? 'line-through' : ''].join(' ').trim() || 'none';
-export function textBox(it) {
-  const lines = String(it.text || '').split('\n');
-  const fs = it.fontSize;
-  let off = 0, wmax = 1;
-  const pre = it.pf ? linePrefixes(it) : null;
-  for (const [li, l] of lines.entries()) { let w = pre ? pre[li].length * 0.58 + (pre[li] ? LIST_INDENT : 0) : 0; for (let i = 0; i < l.length; i++) w += 0.58 + (fmAt(it, off + i) & 1 ? 0.07 : 0); wmax = Math.max(wmax, w); off += l.length + 1; }
-  const w = wmax * fs;
-  return { x0: it.pts[0].x, y0: it.pts[0].y, x1: it.pts[0].x + w, y1: it.pts[0].y + lines.length * fs * 1.25 };
+// רוחב אמיתי של שורה (מדידת גופן), ביחידות גודל גופן
+const TXT_FONT = 'system-ui, Arial, sans-serif';
+let mctx = null; const wCache = new Map();
+function runW(s, m) {
+  const k = (m & 3) + s;
+  let v = wCache.get(k);
+  if (v === undefined) {
+    if (!mctx) mctx = document.createElement('canvas').getContext('2d');
+    mctx.font = `${m & 2 ? 'italic ' : ''}${m & 1 ? 700 : 400} 100px ${TXT_FONT}`;
+    v = mctx.measureText(s).width / 100;
+    if (wCache.size > 800) wCache.clear();
+    wCache.set(k, v);
+  }
+  return v;
+}
+// פריסת השורות: לכל שורה כיוון, נקודת עיגון ותחום אמיתי. it.mb = הפריט נוצר/נערך עם מידות אמיתיות.
+// טקסטים ישנים עוגנו לפי רוחב משוער, ולכן העוגן שלהם נשאר (כדי שלא יזוזו על התוכנית) ורק המסגרת והרקע צמודים לטקסט
+export function textLines(it) {
+  const lines = String(it.text || '').split('\n'), fs = it.fontSize, X = it.pts[0].x;
+  const pre = it.pf ? linePrefixes(it) : null, pfl = it.pf ? pfList(it, lines.length) : null;
+  let off = 0, est = 1, act = 0, prevRtl = null;
+  const out = lines.map((ln, i) => {
+    const p = pre ? pre[i] : '', ind = p ? LIST_INDENT : 0;
+    let w = p ? runW(p, 0) : 0, e = p.length * 0.58 + ind;
+    for (let j = 0; j < ln.length;) { const m = fmAt(it, off + j); let k = j + 1; while (k < ln.length && fmAt(it, off + k) === m) k++; w += runW(ln.slice(j, k), m); e += (k - j) * (0.58 + (m & 1 ? 0.07 : 0)); j = k; }
+    const rtl = /[A-Za-z\u00C0-\u024F\u0590-\u05FF\u0600-\u06FF]/.test(ln) ? isRTL(ln) : (prevRtl == null ? isRTL(ln) : prevRtl); // שורה ריקה/ללא אותיות יורשת את הכיוון של השורה שמעליה
+    prevRtl = rtl;
+    const o = { ln, off, pre: p, ind, w, rtl, al: pfl ? pfl[i].a : '' };
+    off += ln.length + 1; est = Math.max(est, e); act = Math.max(act, w + ind);
+    return o;
+  });
+  const W = (it.mb ? Math.max(act, 0.6) : est) * fs, X1 = X + W;
+  let x0 = Infinity, x1 = -Infinity;
+  for (const o of out) {
+    const right = o.al ? o.al === 'r' : o.rtl, w = o.w * fs;
+    if (o.al === 'c') { o.x = (X + X1) / 2; o.anchor = 'middle'; o.x0 = o.x - w / 2; }
+    else { o.x = right ? X1 - o.ind * fs : X + o.ind * fs; o.anchor = right === o.rtl ? 'start' : 'end'; o.x0 = right ? o.x - w : o.x; }
+    if (o.ln || o.pre) { x0 = Math.min(x0, o.x0 - (right ? 0 : o.ind * fs)); x1 = Math.max(x1, o.x0 + w + (right ? o.ind * fs : 0)); }
+  }
+  if (!(x1 > x0)) { x0 = X; x1 = X + 0.6 * fs; }
+  return { lines: out, x0, x1, y0: it.pts[0].y, y1: it.pts[0].y + lines.length * fs * 1.25 };
+}
+export function textBox(it) { const { x0, y0, x1, y1 } = textLines(it); return { x0, y0, x1, y1 }; }
+// מעבר של טקסט ישן למידות אמיתיות (כשעורכים אותו), בלי שיזוז על התוכנית
+export function textExact(it) {
+  if (it.mb) return;
+  const R = itemRot(it), o = it.pts[0], q = { x: textBox(it).x0, y: o.y };
+  it.pts = [r2(R ? rotPt(q, o, R) : q)]; it.mb = 1;
 }
 function label(text, x, y, fs, { anchor = 'middle', fill = '#111', rtl = false } = {}) {
   const t = svg('text', {
@@ -349,9 +442,11 @@ export function drawItem(it, cx) {
   const g = svg('g', { 'data-id': it.id });
   const col = isNoStroke(it) ? 'none' : it.color, w = it.width, p = it.pts;
   const a = p[0], b = p[1];
-  const op = it.op == null ? 1 : it.op;
-  const mOp = (isMeas(it.type) || it.type === 'link') && op < 1; // מדידה: השקיפות חלה על כל המדידה (קו, נקודות, מילוי וכיתוב) – מוחלת בסוף
-  const stroke = { stroke: col, 'stroke-width': col === 'none' ? 0 : w, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'stroke-opacity': mOp ? 1 : op };
+  const op0 = it.op == null ? 1 : it.op;
+  // סימון שמורכב מכמה צורות (חץ, קו עם קצוות, מדידה): השקיפות חלה על כולו יחד, כדי שלא יראו חפיפה בין הקו למשולש
+  const mOp = (isMeas(it.type) || it.type === 'link' || it.type === 'arrow' || !!(it.ls || it.le)) && op0 < 1;
+  const op = mOp ? 1 : op0;
+  const stroke = { stroke: col, 'stroke-width': col === 'none' ? 0 : w, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'stroke-opacity': op };
   const fillAttrs = hasFill(it) ? { fill: it.fill, 'fill-opacity': it.fillOp == null ? 0.3 : it.fillOp } : {};
   switch (it.type) {
     case 'line': {
@@ -363,7 +458,7 @@ export function drawItem(it, cx) {
       const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
       const hl = Math.min(len * 0.6, w * 5), hw = hl * 0.5;
       const bx = b.x - ux * hl, by = b.y - uy * hl;
-      g.append(svg('line', { x1: a.x, y1: a.y, x2: bx, y2: by, ...stroke }));
+      g.append(svg('line', { x1: a.x, y1: a.y, x2: bx + ux * hl * 0.2, y2: by + uy * hl * 0.2, ...stroke, 'stroke-linecap': 'butt' }), ...(col === 'none' ? [] : [svg('circle', { cx: a.x, cy: a.y, r: w / 2, fill: col })]));
       g.append(svg('polygon', { points: `${b.x},${b.y} ${bx - uy * hw},${by + ux * hw} ${bx + uy * hw},${by - ux * hw}`, fill: col, 'fill-opacity': op, stroke: col, 'stroke-width': w * 0.3, 'stroke-linejoin': 'round', 'stroke-opacity': op }));
       break;
     }
@@ -403,28 +498,16 @@ export function drawItem(it, cx) {
     }
     case 'text': {
       // כל שורה נבנית בנפרד עם הכיוון שלה (שורה בעברית מיושרת לימין התיבה, שורה באנגלית לשמאלה)
-      const lines = String(it.text || '').split('\n');
-      const bx = textBox(it);
+      const bx = textLines(it);
       if (it.bg) { // רקע לטקסט (כמו סימון צבע ברקע במעבד תמלילים)
         const pd = it.fontSize * 0.2;
         g.append(svg('rect', { x: bx.x0 - pd, y: bx.y0 - pd * 0.4, width: bx.x1 - bx.x0 + pd * 2, height: bx.y1 - bx.y0 + pd * 0.8, fill: it.bg, opacity: it.bgOp == null ? 1 : it.bgOp, rx: pd * 0.6 }));
       }
-      let off = 0, prevRtl = null;
-      const prefs_ = it.pf ? linePrefixes(it) : null, pfl = it.pf ? pfList(it, lines.length) : null;
-      lines.forEach((ln, i) => {
-        const lineOff = off; off += ln.length + 1;
-        const pre = prefs_ ? prefs_[i] : '', al = pfl ? pfl[i].a : '';
-        const rtl = /[A-Za-z\u00C0-\u024F\u0590-\u05FF\u0600-\u06FF]/.test(ln) ? isRTL(ln) : (prevRtl == null ? isRTL(ln) : prevRtl); // שורה ריקה/ללא אותיות יורשת את הכיוון של השורה שמעליה
-        prevRtl = rtl;
-        let x = rtl ? bx.x1 : bx.x0, anchor = 'start';
-        if (al === 'c') { x = (bx.x0 + bx.x1) / 2; anchor = 'middle'; } // יישור מפורש: מרכז / שמאל / ימין של התיבה
-        else if (al === 'l') { x = bx.x0; anchor = rtl ? 'end' : 'start'; }
-        else if (al === 'r') { x = bx.x1; anchor = rtl ? 'start' : 'end'; }
-        if (pre && al !== 'c') x += (x === bx.x1 ? -1 : 1) * LIST_INDENT * it.fontSize; // הזחה פנימה מהקצה שאליו השורה מיושרת
+      const halo = it.halo && it.halo !== 'none' ? { stroke: it.halo, 'stroke-width': it.fontSize * (it.haloW == null ? 0.16 : it.haloW), 'paint-order': 'stroke', 'stroke-linejoin': 'round' } : {}; // הילה סביב האותיות: רק אם נבחרה
+      bx.lines.forEach(({ ln, off: lineOff, pre, x, anchor, rtl }, i) => {
         const t = svg('text', {
           x, y: a.y + it.fontSize + i * it.fontSize * 1.25, 'font-size': it.fontSize, fill: it.color || '#111', opacity: op, 'font-family': 'system-ui, Arial, sans-serif', 'font-weight': 400,
-          stroke: '#fff', 'stroke-width': it.fontSize * 0.16, 'paint-order': 'stroke', 'stroke-linejoin': 'round',
-          direction: rtl ? 'rtl' : 'ltr', 'text-anchor': anchor, 'unicode-bidi': 'plaintext',
+          ...halo, direction: rtl ? 'rtl' : 'ltr', 'text-anchor': anchor, 'unicode-bidi': 'plaintext',
         });
         if (it.fm && ln) { // עיצוב חלקי: קטע נפרד לכל רצף עם אותו עיצוב
           if (pre) { const tp = svg('tspan', { 'font-weight': 400 }); tp.textContent = pre; t.append(tp); }
@@ -494,7 +577,10 @@ export function drawItem(it, cx) {
   }
   // nolbl: מדידה בלי כיתוב על התוכנית (הערך מופיע רק ברשימת המדידות)
   if (it.nolbl && (isMeas(it.type) || it.type === 'polyline')) g.querySelectorAll('text').forEach((t) => t.remove());
-  if (mOp) for (const el of g.querySelectorAll('*')) for (const k of ['fill-opacity', 'stroke-opacity']) { const v = el.getAttribute(k); el.setAttribute(k, String((v == null ? 1 : +v) * op)); }
+  if (mOp) g.setAttribute('opacity', op0);
+  if (it.type !== 'text' && it.halo) g.querySelectorAll('text').forEach((t) => { // הילה סביב הכיתוב של מדידה: צבע לבחירה, או בלי
+    if (it.halo === 'none') ['stroke', 'stroke-width', 'paint-order'].forEach((k) => t.removeAttribute(k)); else t.setAttribute('stroke', it.halo);
+  });
   const R = itemRot(it);
   if (R) { const c = rotPivot(it); g.setAttribute('transform', `rotate(${R} ${c.x} ${c.y})`); }
   return g;

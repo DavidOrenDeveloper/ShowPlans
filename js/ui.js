@@ -1,4 +1,5 @@
 // רכיבי ממשק בסיסיים: דיאלוגים, הודעות, תפריטים, בוחרי תיקייה/תוכנית
+import { dragModal } from './float.js';
 import { t as tr, CHEV_FWD } from './i18n.js';
 import { dn, nameVariants } from './names.js';
 import { h, icon, natural, norm } from './util.js';
@@ -30,6 +31,7 @@ export function openModal({ title, body, buttons = [], wide = false, cancelable 
   const box = h('div', { class: 'modal ' + (wide ? 'wide ' : '') + className, role: 'dialog', 'aria-modal': 'true' });
   const head = title ? h('div', { class: 'modal-head' }, h('h2', {}, title)) : null;
   if (head && cancelable) head.append(h('button', { class: 'icon-btn', 'aria-label': tr('סגור'), onclick: () => m.close(undefined) }, icon('x')));
+  if (head) dragModal(box, head);
   const bodyEl = h('div', { class: 'modal-body' }, body);
   const foot = buttons.length ? h('div', { class: 'modal-foot' }) : null;
   let layerH = null;

@@ -1,6 +1,7 @@
 // כלי "אזור": מסמנים מלבן על התוכנית (אפשר להזיז, לשנות גודל בגרירת הידיות, ולהתקרב ולהתרחק כרגיל),
 // ואז שומרים את האזור כתמונה (ברזולוציה שמתאימה להגדלה הנוכחית) או מדפיסים רק אותו.
 // עובד בעכבר ובמגע: גרירה בתוך המסגרת = הזזת האזור, גרירת ידית = שינוי גודל, גרירה מחוץ למסגרת = הזזת התוכנית, צביטה = זום.
+import { grip } from './float.js';
 import { t as tr } from './i18n.js';
 import * as UI from './ui.js';
 import { h, icon, safeName, downloadBlob, clamp, askSaveHandle, writeToHandle, canPickSave } from './util.js';
@@ -98,13 +99,13 @@ export function installArea(V) {
       const bar = this.regionBar; if (!bar) return;
       if (!this.region) { bar.classList.add('hidden'); return; }
       const b = (ic, label, fn, cls = '') => h('button', { class: 'rg-btn ' + cls, onclick: fn }, icon(ic, 18), h('span', {}, label));
-      bar.replaceChildren(
+      bar.replaceChildren(grip(),
         b('image', tr('שמור כתמונה'), () => this.saveImageDialog(), 'main'),
         b('print', tr('הדפס אזור'), () => this.printDialog({ region: true })),
         ...(canExc() ? [b('flag', tr('טבלת כותרת לדוח'), () => this.regionAsTitleBlock())] : []),
         b('crop', tr('אזור חדש'), () => { this.clearRegion(); }),
         h('button', { class: 'icon-btn', 'aria-label': tr('סגור'), onclick: () => { this.clearRegion(); this.setTool('pan'); } }, icon('x', 18)));
-      bar.classList.remove('hidden');
+      bar.classList.remove('hidden'); bar._place?.();
     },
 
     // האזור המסומן = טבלת הכותרת של התוכנית (החלון הקטן בדוח החריגים): לתוכנית הזו או כברירת מחדל לכל התוכניות

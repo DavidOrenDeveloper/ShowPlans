@@ -4,6 +4,7 @@
 import { t as tr } from './i18n.js';
 import { h, icon } from './util.js';
 import * as UI from './ui.js';
+import { ocrRegion } from './ocr.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const svg = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
@@ -48,6 +49,7 @@ export function installTextSel(V) {
     // בחירה לפי מסגרת: כל תו שמרכזו בתוך המסגרת
     async tsSelectBox(a, b) {
       const d = await this.tsData(), B = boxOf(a, b), spans = [];
+      this.tsLast = { page: this.pageNum, B };
       for (const p of d.pieces) {
         if (!hits(p.r, B)) continue;
         if (!p.chars || (p.r.x >= B.x0 && p.r.x + p.r.w <= B.x1 && p.r.y >= B.y0 && p.r.y + p.r.h <= B.y1)) { if (inside(p.r, B) || p.chars) spans.push({ s: p.s, e: p.e }); continue; }
@@ -58,6 +60,24 @@ export function installTextSel(V) {
         }
       }
       this.tsSet(d, spans, B);
+    },
+    // זיהוי (OCR) של האזור האחרון שסומן: לטקסט שלא נמצא או שזוהה חלקית
+    async tsOcr() {
+      const L = this.tsLast; if (!L || L.page !== this.pageNum || !this.version) return;
+      const m = UI.openModal({ title: tr('מזהה טקסט באזור…'), body: h('p', { class: 'msg' }, tr('הזיהוי רץ במכשיר (בפעם הראשונה הטעינה לוקחת קצת).')), cancelable: false });
+      try {
+        const r = await ocrRegion(this.version.id, L.page, L.B);
+        m.close();
+        if (this.dead || this.pageNum !== L.page) return;
+        this.textCache.delete(L.page);
+        if (!r.found) { UI.toast(tr('לא זוהה טקסט באזור הזה. אפשר לנסות מסגרת צמודה יותר לטקסט.'), { ms: 4500 }); return; }
+        await this.tsSelectBox({ x: L.B.x0, y: L.B.y0 }, { x: L.B.x1, y: L.B.y1 });
+        UI.toast(tr('הטקסט באזור זוהה ונשמר – אפשר גם לחפש אותו.'));
+      } catch (e) { m.close(); console.error(e); UI.toast(tr('ה-OCR נכשל: ') + (e.message || e), { type: 'error', ms: 7000 }); }
+    },
+    tsOcrBtn() {
+      if (!this.tsLast || this.tsLast.page !== this.pageNum) return null;
+      return h('button', { class: 'btn sm', title: tr('קריאה מחדש (OCR) של האזור שסימנתם – כשטקסט חסר או זוהה לא נכון'), onclick: () => this.tsOcr() }, icon('search', 16), tr('זהה טקסט באזור (OCR)'));
     },
     // לחיצה: בוחרת את המילה שמתחת לאצבע / לסמן
     async tsSelectAt(q) {
@@ -81,7 +101,7 @@ export function installTextSel(V) {
     tsSet(d, spans, B) {
       spans = spans.filter((sp) => d.text.slice(sp.s, sp.e).trim());
       if (!spans.length) {
-        this.tsClear();
+        this.tsClear({ quiet: true }); this.renderProps();
         if (B && this.tsBadAt(d, B)) this.tsBadToast();
         else if (!d.pieces.length) UI.toast(tr('בעמוד הזה אין טקסט שאפשר לבחור (כנראה סריקה). אפשר להפעיל זיהוי טקסט (OCR) מהתפריט ⋮.'), { ms: 4500 });
         else if (B) UI.toast(tr('לא נמצא טקסט שאפשר לבחור בתוך המסגרת. ייתכן שהטקסט הזה הוא חלק מהציור ולא טקסט.'), { ms: 4000 });
@@ -164,15 +184,16 @@ export function installTextSel(V) {
     // שורת המאפיינים כשהכלי פעיל
     tsPropsRow() {
       const s = this.txtSel;
-      if (!s || s.page !== this.pageNum) return [h('small', { class: 'hint-inline' }, tr('גררו מסגרת סביב טקסט בתוכנית, או לחצו על מילה. אחר כך "העתק" או Ctrl+C. הבחירה לא נשמרת ולא נוגעת בסימונים שלכם.'))];
+      if (!s || s.page !== this.pageNum) return [this.tsOcrBtn(), h('small', { class: 'hint-inline' }, tr('גררו מסגרת סביב טקסט בתוכנית, או לחצו על מילה. אחר כך "העתק" או Ctrl+C. הבחירה לא נשמרת ולא נוגעת בסימונים שלכם.'))].filter(Boolean);
       const one = s.text.replace(/\n/g, ' ⏎ ');
       return [
         h('button', { class: 'btn sm primary', onclick: () => this.tsCopy() }, icon('copy', 16), tr('העתק')),
         h('button', { class: 'btn sm', title: tr('עריכת הטקסט שזוהה לפני העתקה'), onclick: () => this.tsEdit() }, icon('edit', 16), tr('ערוך')),
         h('span', { class: 'ts-prev', dir: 'auto', title: s.text, role: 'button', onclick: () => this.tsEdit() }, (s.edited ? '✎ ' : '') + (one.length > 70 ? one.slice(0, 70) + '…' : one)),
         h('button', { class: 'btn sm', onclick: () => this.runSearch(s.text.split('\n')[0].slice(0, 80)) }, icon('search', 16), tr('חפש בתוכנית')),
-        h('button', { class: 'btn sm', onclick: () => this.tsClear() }, icon('x', 16), tr('נקה בחירה')),
-      ];
+        this.tsOcrBtn(),
+        h('button', { class: 'btn sm', onclick: () => { this.tsLast = null; this.tsClear(); } }, icon('x', 16), tr('נקה בחירה')),
+      ].filter(Boolean);
     },
   });
 }
