@@ -20,6 +20,7 @@ import {
 import { APP_VERSION } from './version.js';
 import { makeFloat, grip } from './float.js';
 import { recognize, snapAngle } from './shape-recog.js';
+const calAt = (c) => c.at || c.updatedAt || 0; // מתי הוגדרה הסקאלה
 const LINE_TOOLS = new Set(['line', 'arrow', 'measure', 'calibrate']);
 const AIM_TOOLS = new Set(['measure', 'calibrate', 'area', 'polyline', 'path', 'arc', 'circle']);
 const TWO_PT_TOOLS = new Set(['measure', 'calibrate', 'circle']); // כלים שמסמנים שתי נקודות
@@ -250,7 +251,17 @@ class Viewer {
     s.addEventListener('lostpointercapture', (e) => { if (this.ptrs.has(e.pointerId)) this.onUp(e, true); });
     s.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
     s.addEventListener('contextmenu', (e) => { e.preventDefault(); this.rightClickMenu(e); });
-    s.addEventListener('pointerleave', () => { this._hov = null; });
+    s.addEventListener('pointerleave', (e) => { if (!this.hovBar(e.relatedTarget)) this._hov = null; });
+    // באמצע מדידה בלי לחיצה: גם מעל הסרגלים והכפתורים שליד קצה המסך התוכנית ממשיכה לזוז
+    this._hovMove = (e) => {
+      if (e.pointerType === 'touch' || this.gesture || !this.draft || this.stage.contains(e.target)) return;
+      if (e.buttons || !this.hovBar(e.target)) { this._hov = null; return; }
+      this.onMove(e);
+    };
+    this._hovStop = () => { if (!this.gesture) this._hov = null; };
+    window.addEventListener('pointermove', this._hovMove, true);
+    window.addEventListener('pointerdown', this._hovStop, true);
+    document.documentElement.addEventListener('pointerleave', this._hovStop);
     s.addEventListener('dblclick', (e) => { if (POLY_TOOLS.has(this.tool)) { e.preventDefault(); this.finishArea(true); } else if (this.selected && this.selected.type === 'text') this.startInline(); else if (this.selected && this.selected.exc && this.tool !== 'exc') this.excOpen(this.selected); });
     // Ctrl אמיתי מהמקלדת (צביטה במשטח מגע שולחת גלגלת עם ctrlKey בלי ללחוץ על Ctrl – אותה משאירים כזום)
     this.keyFn = (e) => { if (e.key === 'Control' || e.key === 'Meta') this.ctrlHeld = true; this.onKey(e); };
@@ -339,7 +350,7 @@ class Viewer {
     this.search = null;
     const [mk, ms, ln, cal] = await Promise.all(['markups', 'measurements', 'links', 'calibrations'].map((s) => db.byIndex(s, 'versionId', vid)));
     this.items = { markups: mk, measurements: ms, links: ln };
-    this.setCals(cal);
+    this.setCals(cal); this.fixMyCals();
     this.history = []; this.redoStack = [];
     this.updateUndo(); this.updateTitle();
     const first = clamp(o.page || lastView.get(vid + ':last') || 1, 1, this.numPages);
@@ -845,12 +856,25 @@ class Viewer {
   }
   // הזזה אוטומטית כשמתקרבים לקצה בזמן ציור / מדידה / הזזת סימון. המהירות עולה בהדרגה ככל שמתקרבים לקצה
   // (וכשגוררים אל מחוץ לחלון – עוד קצת), אבל תמיד מוגבלת כדי שאפשר יהיה לשלוט בה
+  // סרגל או כפתור של התצוגה הזו (לא חלונית, תפריט, או תצוגה אחרת בפיצול)
+  hovBar(t) {
+    if (!t || !t.closest || t.closest('.v-panel')) return false;
+    const pane = t.closest('.viewer.pane');
+    return this.el.contains(t) || !!(this.host && this.host.el && this.host.el.contains(t) && !pane);
+  }
   edgeCheck(g, pt) {
     const W = this.stage.clientWidth, H = this.stage.clientHeight, M = 56;
     const ex = pt.x < M ? -(M - pt.x) / M : pt.x > W - M ? (pt.x - (W - M)) / M : 0;
     const ey = pt.y < M ? -(M - pt.y) / M : pt.y > H - M ? (pt.y - (H - M)) / M : 0;
     if (!ex && !ey) { g.edge = null; g.edgeT = 0; return; }
-    g.edge = { ex: clamp(ex, -2.5, 2.5), ey: clamp(ey, -2.5, 2.5) };
+    // כמה קרובים לקצה המסך ממש (0 עד 1): שם, ורק שם, מתווספת המהירות המרבית
+    const b = this.stage.getBoundingClientRect();
+    const top = (e, gap, out) => (!e ? 0 : gap > 8 ? clamp(out / (gap - 2), 0, 1) ** 2 : clamp(Math.abs(e) * (M / (M - 2)), 0, 1) ** 6);
+    g.edge = {
+      ex: clamp(ex, -2.5, 2.5), ey: clamp(ey, -2.5, 2.5),
+      bx: ex < 0 ? top(ex, b.left, -pt.x) : top(ex, window.innerWidth - b.right, pt.x - W),
+      by: ey < 0 ? top(ey, b.top, -pt.y) : top(ey, window.innerHeight - b.bottom, pt.y - H),
+    };
     if (!g.edgeT) g.edgeT = performance.now();
     if (!this.edgeRaf) this.edgeRaf = requestAnimationFrame(() => this.edgeStep());
   }
@@ -864,8 +888,8 @@ class Viewer {
     const now = performance.now(), dt = Math.min(0.05, (now - (o.edgeLast || now)) / 1000);
     o.edgeLast = now;
     if (now - o.edgeT >= (this._ptrType === 'touch' ? 300 : 150)) { // רק אחרי שנשארים בקצה רגע, כדי לא לזוז בנגיעה רגילה
-      const sp = (r) => Math.sign(r) * Math.min(520, 30 + 150 * r * r) * dt;
-      this.setView(this.scale, this.tx - sp(o.edge.ex), this.ty - sp(o.edge.ey));
+      const sp = (r, b) => { if (!r) return 0; const a = Math.min(Math.abs(r), 1), v = 30 + 150 * a * a + 180 * b; /* בקצה המסך עצמו: פי 2 */ return Math.sign(r) * (o === g ? Math.max(v, Math.min(520, 30 + 150 * r * r)) : v) * dt; };
+      this.setView(this.scale, this.tx - sp(o.edge.ex, o.edge.bx), this.ty - sp(o.edge.ey, o.edge.by));
       if (o === g) this.refreshPrimary();
       else { this.draft.hover = this.orthoPt(this.toPage(o.pt)); this.renderDraft(); }
     }
@@ -1298,20 +1322,35 @@ class Viewer {
     const [mk, ms, ln, cal] = await Promise.all(['markups', 'measurements', 'links', 'calibrations'].map((s) => db.byIndex(s, 'versionId', ver.id)));
     if (this.version !== ver) return;
     this.items = { markups: mk, measurements: ms, links: ln };
-    this.setCals(cal);
+    this.setCals(cal); this.fixMyCals();
     const sig0 = this.selected ? JSON.stringify(this.selected) : '';
     if (this.selected) this.selected = [...mk, ...ms, ...ln].find((x) => x.id === this.selected.id) || null;
     this.renderItems();
     if ((this.selected ? JSON.stringify(this.selected) : '') === sig0) return; // לא השתנה כלום (למשל אחרי שמירה של עצמנו): לא בונים מחדש את הסרגל והחלונית
     if (!(document.activeElement && document.activeElement.classList.contains('txt-inline'))) this.renderProps(); // לא מאפסים שדה טקסט שמקלידים בו
   }
-  // כיולים: לכל משתמש כיול משלו. כיול שלי > כיול ישן (לפני הפיצול) > כיול שהמנהל שיתף. מדידה של מישהו אחר מוצגת לפי הכיול שלו
+  // כיולים: לכל משתמש כיול משלו. כיול שלי > כיול ישן (לפני הפיצול) > כיול משותף (של המנהל, או של עובד שהמנהל אישר בתוכנית הזו; החדש קובע). מדידה של מישהו אחר מוצגת לפי הכיול שלו
   setCals(list) {
     this.calList = list;
-    const me = S.hooks.owner() || undefined, rank = (c) => (c.ownerId === me ? 3 : !c.ownerId ? 2 : c.shared ? 1 : 0), m = new Map();
-    for (const c of list) if (rank(c) > 0 && (!m.has(c.page) || rank(c) > rank(m.get(c.page)))) m.set(c.page, c);
+    const me = S.hooks.owner() || undefined, rank = (c) => (c.ownerId === me ? 3 : !c.ownerId ? 2 : this.calShared(c) ? 1 : 0), m = new Map();
+    for (const c of list) { const k = rank(c), o = m.get(c.page); if (k > 0 && (!o || k > rank(o) || (k === rank(o) && calAt(c) > calAt(o)))) m.set(c.page, c); }
     this.calibs = m;
   }
+  calShared(c) { return !!c.shared && (!c.wk || S.calShareOn(this.planId, c.ownerId)); }
+  // הסקאלה שמישהו אחר שיתף לעמוד (המנהל, או עובד שאושר)
+  sharedCal(page) { const me = S.hooks.owner(); return isCloud() ? (this.calList || []).filter((c) => c.page === page && c.ownerId !== me && this.calShared(c)).sort((a, b) => calAt(b) - calAt(a))[0] : null; }
+  // עובד: הסקאלות שלי משותפות רק אם המנהל אישר בתוכנית הזו (גם אם ההגדרה השתנתה אחרי שנשמרו)
+  async fixMyCals() {
+    if (!isCloud() || isAdmin() || !CS.canMarkPlan(this.planId)) return;
+    const me = S.hooks.owner(), on = S.calShareOn(this.planId, me);
+    for (const c of (this.calList || []).filter((x) => x.ownerId === me && (!x.wk || !!x.shared !== on))) { c.at = calAt(c); c.wk = true; c.shared = on || undefined; await S.putItem('calibrations', c); }
+  }
+  async saveCal(pg, data, shared) {
+    const wk = isCloud() && !isAdmin();
+    const c = { id: this.calId(pg), versionId: this.version.id, planId: this.planId, page: pg, ...data, at: S.hooks.now(), wk: wk || undefined, shared: (wk ? S.calShareOn(this.planId, S.hooks.owner()) : shared) || undefined, _rev: 1 }; // _rev: הגדרה מחדש אחרי איפוס מחזירה את הרשומה שנמחקה בענן
+    await S.putItem('calibrations', c); this.setCals([...(this.calList || []).filter((x) => x.id !== c.id), c]);
+  }
+  async dropCal(cal) { await S.delItem('calibrations', cal.id); this.setCals((this.calList || []).filter((c) => c.id !== cal.id)); this.renderItems(); this.renderProps(); }
   calFor(it, page = it.page) {
     const own = it.ownerId && (this.calList || []).find((c) => c.page === page && c.ownerId === it.ownerId);
     return own || this.calibs.get(page);
@@ -1836,26 +1875,28 @@ class Viewer {
   // ---------- כיול ומדידה ----------
   async needCalibration(nextTool) {
     if (!CS.canMarkPlan(this.planId)) { UI.toast(tr('נדרש כיול לעמוד הזה, אבל אין לך הרשאת סימון בתוכנית'), { type: 'error', ms: 5000 }); return; }
+    if (isCloud() && !isAdmin()) { this.calibrateDialog(nextTool); return; } // עובד: ישר להגדרה, בלי הודעה
     const ok = await UI.confirmBox(tr('כדי למדוד צריך להגדיר סקאלה לעמוד הזה. האפליקציה לא מנחשת מידות – בחרו סקאלה (למשל 1:100) או כיילו לפי מרחק ידוע בתוכנית.'), { title: tr('נדרש כיול'), okText: tr('הגדר סקאלה') });
     if (ok) this.calibrateDialog(nextTool);
   }
   async calibrateDialog(nextTool) {
     if (!this.page) return;
     if (!CS.canMarkPlan(this.planId)) { UI.toast(tr('כיול דורש הרשאת סימון בתוכנית'), { type: 'error' }); return; }
-    const cal = this.calibs.get(this.pageNum);
+    const cal = this.calibs.get(this.pageNum), me = S.hooks.owner(), own = (this.calList || []).find((c) => c.page === this.pageNum && c.ownerId === me);
+    const worker = isCloud() && !isAdmin(), other = worker ? this.sharedCal(this.pageNum) : null;
+    if (other && !(await this.askOtherCal(other, own))) { if (this.dead) return; if (nextTool) this.setTool(nextTool); return; }
     const paper = paperName(this.pw, this.ph);
     const wmm = Math.round((this.pw * 25.4) / 72), hmm = Math.round((this.ph * 25.4) / 72);
     const ratio = h('input', { type: 'number', min: 1, step: 1, value: cal?.ratio || '', placeholder: '100', inputMode: 'numeric' });
     const all = h('input', { type: 'checkbox' });
-    const shareCal = h('input', { type: 'checkbox', checked: !!cal?.shared });
+    const shareCal = h('input', { type: 'checkbox', checked: !!own?.shared });
     const cands = h('div', { class: 'row wrap' });
     let m;
     const applyRatio = async (n) => {
       if (!(n >= 1)) { UI.toast(tr('הזן מספר גדול מ-0'), { type: 'error' }); return; }
       const pages = all.checked ? Array.from({ length: this.numPages }, (_, i) => i + 1) : [this.pageNum];
       for (const pg of pages) {
-        const c = { id: this.calId(pg), versionId: this.version.id, planId: this.planId, page: pg, mpu: mpuFromRatio(n), source: 'ratio', ratio: n, shared: shareCal.checked || undefined };
-        await S.putItem('calibrations', c); this.setCals([...(this.calList || []).filter((x) => x.id !== c.id), c]);
+        await this.saveCal(pg, { mpu: mpuFromRatio(n), source: 'ratio', ratio: n }, shareCal.checked);
       }
       this.renderItems(); this.renderProps();
       UI.toast(tr('הוגדרה סקאלה 1:{0}', n));
@@ -1865,6 +1906,7 @@ class Viewer {
       ? h('p', { class: 'ok' }, cal.source === 'ratio' ? tr('סקאלה נוכחית לעמוד: 1:{0}', cal.ratio) : tr('העמוד כויל ידנית לפי מרחק ידוע.'))
       : h('p', { class: 'warn' }, tr('לעמוד הזה עדיין אין כיול – מדידות לא יוצגו.'));
     const body = h('div', { class: 'stack' }, status,
+      worker ? h('p', { class: 'hint' }, this.calScopeText()) : null,
       h('h4', {}, tr('1. סקאלה מהתוכנית')),
       h('p', { class: 'hint' }, tr('גודל העמוד בקובץ: {0}×{1} מ״מ{2}. סקאלה 1:N מדויקת רק אם ה-PDF נשמר בגודל הדף המקורי, ללא הקטנה. אם יש ספק – השתמשו בכיול ידני.', wmm, hmm, paper ? ` (${paper})` : tr(' (לא גודל נייר סטנדרטי)'))),
       h('div', { class: 'row' }, h('span', {}, '1 :'), ratio, h('button', { class: 'btn primary', onclick: () => applyRatio(parseFloat(ratio.value)) }, tr('החל'))),
@@ -1874,7 +1916,8 @@ class Viewer {
       h('h4', {}, tr('2. כיול ידני')),
       h('p', { class: 'hint' }, tr('סמנו שתי נקודות בתוכנית שהמרחק ביניהן ידוע (למשל מידה כתובה), ואז הזינו את המרחק האמיתי.')),
       h('button', { class: 'btn', onclick: () => { m.close(); this.calShare = shareCal.checked; this.startCalibrateTool(all.checked, nextTool); } }, icon('ruler', 18), tr('סמן שתי נקודות')),
-      cal && (!cal.ownerId || cal.ownerId === S.hooks.owner()) ? h('button', { class: 'btn danger', onclick: async () => { await S.delItem('calibrations', cal.id); this.setCals((this.calList || []).filter((c) => c.id !== cal.id)); this.renderItems(); this.renderProps(); m.close(); } }, tr('אפס כיול בעמוד')) : null);
+      cal && (!cal.ownerId || cal.ownerId === S.hooks.owner()) ? h('button', { class: 'btn danger', onclick: async () => { await this.dropCal(cal); m.close(); } }, tr('אפס כיול בעמוד')) : null,
+      isCloud() && isAdmin() ? this.calShareBox() : null);
     m = UI.openModal({ title: tr('סקאלה וכיול'), body, buttons: [{ text: tr('סגור'), value: true }] });
     try { // הצעה בלבד: סקאלה שנמצאה בטקסט העמוד – חובה לאמת מול התוכנית
       const txt = await pageText(this.page);
@@ -1885,6 +1928,55 @@ class Viewer {
         [...found].slice(0, 5).forEach((n) => cands.append(h('button', { class: 'btn sm', onclick: () => applyRatio(n) }, `1:${n}`)));
       }
     } catch { /* ignore */ }
+  }
+  calScopeText() { return S.calShareOn(this.planId, S.hooks.owner()) ? tr('הסקאלה שתגדירו תחול גם אצל שאר העובדים בתוכנית הזו (לפי הגדרת המנהל).') : tr('הסקאלה שתגדירו תחול רק אצלכם ולא תשפיע על אף אחד אחר.'); }
+  // לעמוד יש סקאלה משותפת: העובד בוחר אם להשאיר אותה או להגדיר משלו. מחזיר true = ממשיכים להגדרה
+  async askOtherCal(other, own) {
+    const nm = (c) => (c.source === 'ratio' ? '1:' + c.ratio : tr('כיול ידני')), who = other.wk ? SH.nameOf(other.ownerId) : tr('המנהל');
+    const r = await UI.modal({
+      title: tr('יש כבר סקאלה לעמוד הזה'),
+      body: h('div', { class: 'stack' },
+        h('p', { class: 'msg' }, tr('סקאלה משותפת ({0}): {1}', who, nm(other))),
+        own ? h('p', { class: 'msg' }, tr('הסקאלה שלכם, שבשימוש כרגע: {0}', nm(own))) : null,
+        h('p', { class: 'hint' }, this.calScopeText())),
+      buttons: own
+        ? [{ text: tr('חזור לסקאלה המשותפת'), value: 'keep' }, { text: tr('שנה את הסקאלה שלי'), kind: 'primary', value: 'mine' }]
+        : [{ text: tr('הגדר סקאלה משלי'), value: 'mine' }, { text: tr('השאר את הסקאלה המשותפת'), kind: 'primary', value: 'keep' }],
+    });
+    if (r === 'keep' && own) { await this.dropCal(own); UI.toast(tr('חזרתם לסקאלה המשותפת')); }
+    return r === 'mine';
+  }
+  // מנהל: על מי משפיעה סקאלה שעובד מגדיר, לכל תוכנית בנפרד
+  calShareBox() {
+    const planId = this.planId, cs = S.R.plans.get(planId)?.calShare || {}, picked = new Set(cs.users || []);
+    const sel = h('select', { 'aria-label': tr('סקאלה שעובדים מגדירים בתוכנית הזו') },
+      [['self', tr('משפיעה רק על העובד שהגדיר אותה')], ['workers', tr('של כל עובד: משפיעה על כל העובדים')], ['some', tr('של עובדים שאבחר: משפיעה על כל העובדים')]].map(([v, t]) => h('option', { value: v }, t)));
+    sel.value = cs.who || 'self';
+    const list = h('div', { class: 'stack' });
+    const save = async () => {
+      try {
+        await S.setPlanCalShare(planId, { who: sel.value, users: [...picked] });
+        const ppl = await SH.getPeople(), isWk = (c) => c.wk || ppl.some((p) => p.id === c.ownerId && p.role !== 'admin'), vids = [];
+        for (const v of S.versionsOf(planId)) for (const c of await db.byIndex('calibrations', 'versionId', v.id)) {
+          const on = S.calShareOn(planId, c.ownerId);
+          if (!c.ownerId || c.ownerId === S.hooks.owner() || !isWk(c) || (c.wk && !!c.shared === on)) continue;
+          await S.putItem('calibrations', { ...c, at: calAt(c), wk: true, shared: on || undefined }); vids.push(v.id);
+        }
+        if (vids.length) S.emitItems(vids);
+      } catch (e) { UI.toast(e.message, { type: 'error' }); }
+    };
+    const draw = async () => {
+      list.replaceChildren(); if (sel.value !== 'some') return;
+      list.append(h('small', { class: 'hint' }, tr('טוען עובדים…')));
+      const ppl = (await SH.getPeople()).filter((p) => p.role !== 'admin');
+      if (sel.value !== 'some') return;
+      list.replaceChildren(...(ppl.length ? ppl.map((p) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: picked.has(p.id), onchange: (e) => { if (e.target.checked) picked.add(p.id); else picked.delete(p.id); save(); } }), p.display_name || p.email))
+        : [h('small', { class: 'hint' }, tr('רשימת העובדים תופיע כשיהיה חיבור לאינטרנט.'))]));
+    };
+    sel.addEventListener('change', () => { draw(); save(); });
+    draw();
+    return h('div', { class: 'stack' }, h('h4', {}, tr('סקאלה שעובדים מגדירים בתוכנית הזו')), sel, list,
+      h('p', { class: 'hint' }, tr('מי שהגדיר לעצמו סקאלה (גם אתם) ממשיך לראות את שלו.')));
   }
   startCalibrateTool(applyAll, nextTool) {
     this.calibAll = applyAll; this.calibNext = nextTool;
@@ -1909,8 +2001,7 @@ class Viewer {
     const meters = unit.value === 'm' ? d : unit.value === 'cm' ? d / 100 : d / 1000;
     const pages = this.calibAll ? Array.from({ length: this.numPages }, (_, i) => i + 1) : [this.pageNum];
     for (const pg of pages) {
-      const c = { id: this.calId(pg), versionId: this.version.id, planId: this.planId, page: pg, mpu: meters / len, source: 'manual', shared: this.calShare || undefined };
-      await S.putItem('calibrations', c); this.setCals([...(this.calList || []).filter((x) => x.id !== c.id), c]);
+      await this.saveCal(pg, { mpu: meters / len, source: 'manual' }, this.calShare);
     }
     UI.toast(tr('הכיול נשמר'));
     this.renderItems();
@@ -2415,6 +2506,8 @@ class Viewer {
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     this.storeView();
     clearTimeout(this.dt);
+    window.removeEventListener('pointermove', this._hovMove, true); window.removeEventListener('pointerdown', this._hovStop, true);
+    document.documentElement.removeEventListener('pointerleave', this._hovStop);
     document.removeEventListener('keydown', this.keyFn);
     window.removeEventListener('blur', this._blurFn);
     window.removeEventListener('keydown', this._ctrlCap, true); window.removeEventListener('keyup', this._ctrlCap, true);

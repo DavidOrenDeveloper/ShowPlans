@@ -109,6 +109,4 @@ create policy items_insert on public.items for insert to authenticated
       or (kind in ('markups','measurements','calibrations') and public.plan_level(plan_id) >= 2)
       or (kind = 'links' and public.plan_level(plan_id) >= 3)));
 
--- כיולים קיימים (שהיו משותפים עד היום) נשארים נראים לכולם, כדי שלא יאבדו. מכאן והלאה כל כיול חדש פרטי אלא אם המנהל סימן "שתף".
-update public.items set data = jsonb_set(coalesce(data, '{}'::jsonb), '{shared}', 'true'::jsonb)
- where kind = 'calibrations' and (data->>'shared') is null and not deleted;
+-- (שיתוף חד-פעמי של הכיולים הישנים הוסר מכאן: הרצה חוזרת הייתה הופכת כיולים פרטיים למשותפים)

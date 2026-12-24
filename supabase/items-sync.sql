@@ -5,7 +5,8 @@
 -- כללים:
 --  * סימון/מדידה הם פרטיים לבעלים שלהם. המנהל רואה ועורך הכול.
 --  * אפשר לשתף פריט (או את כל הסימונים של כותב) עם עובד מסוים: צפייה או עריכה. אפשר לבטל בכל רגע.
---  * כיולים וקישורים משותפים לכל מי שרואה את התוכנית; יצירה/עריכה רק ברמת "עריכה מלאה" ומעלה.
+--  * קישורים משותפים לכל מי שרואה את התוכנית; יצירה/עריכה רק ברמת "עריכה מלאה" ומעלה.
+--  * כיול (סקאלה) הוא אישי: כל עובד ברמת "סימון" ומעלה מגדיר לעצמו. נראה לאחרים רק אם סומן כמשותף.
 --  * עובד חייב קודם גישה לתוכנית (צפייה לפחות) כדי לראות פריט ששיתפו איתו.
 --  * מחיקה = deleted=true. ניקוי סופי אוטומטי אחרי 30 יום (purge_deleted).
 -- =====================================================================
@@ -76,15 +77,17 @@ create or replace function public.item_can_see(p_item text, p_plan text, p_kind 
 language sql stable security definer set search_path = public as $$
   select public.is_admin() or (
     public.plan_level(p_plan) >= 1 and (
-      p_kind in ('calibrations','links')
+      p_kind = 'links'
       or p_owner = auth.uid()
+      or (p_kind = 'calibrations' and exists (select 1 from public.items i where i.id = p_item and i.data->>'shared' = 'true'))
       or public.item_share_level(p_item, p_plan, p_owner) >= 1))
 $$;
 
 create or replace function public.item_can_edit(p_item text, p_plan text, p_kind text, p_owner uuid) returns boolean
 language sql stable security definer set search_path = public as $$
   select public.is_admin() or case
-    when p_kind in ('calibrations','links') then public.plan_level(p_plan) >= 3
+    when p_kind = 'links' then public.plan_level(p_plan) >= 3
+    when p_kind = 'calibrations' then p_owner = auth.uid() and public.plan_level(p_plan) >= 2
     else public.plan_level(p_plan) >= 1 and (
       (p_owner = auth.uid() and public.plan_level(p_plan) >= 2)
       or public.item_share_level(p_item, p_plan, p_owner) >= 2)
@@ -92,6 +95,8 @@ language sql stable security definer set search_path = public as $$
 $$;
 
 -- האם למשתמש מסוים (לא בהכרח הנוכחי) יש גישת צפייה לתוכנית
+-- (אם update-v2.sql כבר הורץ, הפונקציה שלו נשארת: היא מכבדת גם חסימות)
+do $do$ begin if to_regprocedure('public.plan_level_for(uuid,text)') is null then execute $f$
 create or replace function public.has_plan_access(p_user uuid, pid text) returns boolean
 language sql stable security definer set search_path = public as $$
   select exists (select 1 from public.profiles where id = p_user and role = 'admin')
@@ -103,7 +108,8 @@ language sql stable security definer set search_path = public as $$
           select f.id, f.parent_id from public.folders f join up on f.id = up.parent_id
         )
         select 1 from public.grants g where g.user_id = p_user and g.folder_id in (select id from up))
-$$;
+$$
+$f$; end if; end $do$;
 
 -- ---------- RLS על items ----------
 drop policy if exists items_select on public.items;
@@ -117,8 +123,8 @@ create policy items_insert on public.items for insert to authenticated
   with check (
     owner_id = auth.uid() and (
       public.is_admin()
-      or (kind in ('markups','measurements') and public.plan_level(plan_id) >= 2)
-      or (kind in ('calibrations','links') and public.plan_level(plan_id) >= 3)));
+      or (kind in ('markups','measurements','calibrations') and public.plan_level(plan_id) >= 2)
+      or (kind = 'links' and public.plan_level(plan_id) >= 3)));
 
 create policy items_update on public.items for update to authenticated
   using (public.item_can_edit(id, plan_id, kind, owner_id))

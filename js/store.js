@@ -225,6 +225,13 @@ export async function setPlanOriginalName(id, name) {
   hooks.guard('plan', [id]);
   p.originalName = name; stamp(p); await db.put('plans', p); emit();
 }
+// סקאלה שעובדים מגדירים בתוכנית: על מי היא משפיעה. { who: 'self' | 'workers' | 'some', users: [id] }. ברירת מחדל: רק על העובד עצמו
+export async function setPlanCalShare(id, cs) {
+  const p = P.plans.get(id); if (!p) return;
+  hooks.guard('plan', [id]);
+  p.calShare = cs; stamp(p); await db.put('plans', unwrap(p)); emit();
+}
+export const calShareOn = (planId, userId) => { const cs = R.plans.get(planId)?.calShare; return !!cs && (cs.who === 'workers' || (cs.who === 'some' && (cs.users || []).includes(userId))); };
 export async function setPlanNotes(id, notes) {
   const p = P.plans.get(id); if (!p) return;
   hooks.guard('plan', [id]);

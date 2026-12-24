@@ -112,6 +112,7 @@ async function refreshDirty() { try { dirtyItems = await items.dirtyCount(); } c
 async function pushItemsStep() {
   const r = await items.push();
   if (r['denied-edit']) deniedToast(tr('עריכת סימונים שאינם שלך'));
+  if (r['denied-cal']) deniedToast(tr('שינוי הסקאלה בתוכנית הזו'));
   if (r['denied-new']) deniedToast(tr('הוספת סימונים בתוכנית הזו'));
   await refreshDirty();
 }

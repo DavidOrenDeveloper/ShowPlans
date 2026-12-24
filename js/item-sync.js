@@ -49,6 +49,11 @@ export function createItemSync(env) {
       if (e2) throw e2;
       if (!cur) { await env.db.delManyIfClean(store, [rec.id]); return 'gone'; }
       if (rec._srv && cur.updated_at === rec._srv && !cur.deleted) {
+        if (store === 'calibrations' && rec.ownerId === env.me() && env.planLevel(planId) >= 2) { // סקאלה אישית שמותרת לפי ההרשאות: לא מבטלים אותה במכשיר
+          env.log.warn('items', tr('השרת דחה עדכון סקאלה אישית למרות שלפי ההרשאות מותר (צריך להריץ את supabase/update-v3.sql)'), { id: rec.id });
+          return 'blocked';
+        }
+        if (store === 'calibrations') { await env.db.put(store, fromRow(cur)); return 'denied-cal'; }
         await env.db.put(store, fromRow(cur)); return 'denied-edit'; // לא השתנה בענן ובכל זאת נדחה = אין הרשאת עריכה. מחזירים את הגרסה שבענן
       }
       const d = decide(rec, cur);
