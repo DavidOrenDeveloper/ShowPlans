@@ -972,12 +972,14 @@ body.sync-bar-on .fab { bottom: calc(16px + var(--safe-b)); }
 .cmp-tabbody > .cmp-row:not(.cmp-card) { border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; background: #f8fafc; }
 .cmp-legendrow .cmp-chips { flex-wrap: wrap; }
 
-/* בורר תוכנית: עץ מקונן, גוון בהיר לכל תיקייה ראשית ולכל מה שבתוכה */
-.pk-grp { --s: 8%; }
-.pk-grp.tinted { --s: 68%; }
-.pk-grp > .picker-folder { padding-inline-start: 6px; background: hsl(var(--h) var(--s) calc(89% + var(--d) * 2.2%)); border-inline-start: 4px solid hsl(var(--h) var(--s) calc(56% - var(--d) * 6%)); }
+/* בורר תוכנית: עץ מקונן. צבעי הרמות (--fb רקע, --fi טקסט, --fr פס, --fs תוכן) מגיעים מ-foldercolors.js; בלי צבעים הכול לבן */
+.pk-grp > .picker-folder { padding-inline-start: 6px; background: var(--fb, #fff); color: var(--fi, inherit); border-inline-start: 6px solid var(--fr, transparent); }
+.pk-grp.tinted > .picker-folder small, .pk-grp.tinted > .picker-folder .twisty { color: inherit; }
+.pk-grp.tinted + .pk-grp.tinted, .pk-grp.tinted + .picker-plan { margin-top: 3px; }
+.pk-grp.tinted.open { margin-bottom: 8px; }
 .pk-grp.open > .picker-folder { font-weight: 800; }
-.pk-body { margin-inline-start: 14px; border-inline-start: 3px solid hsl(var(--h) var(--s) calc(56% - var(--d) * 6%)); background: hsl(var(--h) var(--s) 98.6%); }
+.pk-body { margin-inline-start: 14px; border-inline-start: 6px solid var(--fr, transparent); background: var(--fs, #fff); }
+.pk-grp:not(.tinted) > .pk-body { border-inline-start: 1px solid var(--line); }
 .pk-body > .picker-plan { padding-inline-start: 14px; }
 .pk-colck { margin-inline-start: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
 
@@ -992,3 +994,15 @@ body.sync-bar-on .fab { bottom: calc(16px + var(--safe-b)); }
 .v-panel:not(.floated) { position: relative; }
 @media (max-width: 899px) { .v-panel:not(.floated) { position: absolute; } }
 .viewer.pane .v-panel:not(.floated) { position: absolute; }
+
+/* צבע התיקייה הראשית: פס בצד של שורת תוצאה, וחלון שינוי הצבעים */
+.fc-strip { position: absolute; inset-block: 0; inset-inline-start: 0; }
+.result:has(> .fc-strip), .picker-plan:has(> .fc-strip), .fc-row { position: relative; overflow: hidden; }
+.result > .fc-strip + *, .picker-plan > .fc-strip + *, .fc-row > .fc-strip + * { margin-inline-start: var(--fcw, 0); }
+.fc-row { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.fc-row .nm { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.fc-row input[type=color] { flex: none; width: 44px; height: 34px; padding: 2px; }
+.fc-range { display: grid; grid-template-columns: minmax(110px, 1fr) minmax(90px, 1.2fr) 48px; align-items: center; gap: 10px; }
+.fc-range input { width: 100%; min-width: 0; padding: 0; }
+.fc-demo { border: 1px solid var(--line); border-radius: 8px; padding: 6px; }
+.fc-lvl { background: var(--fb); color: var(--fi); border-inline-start: 6px solid var(--fr); padding: 5px 10px; margin-bottom: 3px; }

@@ -8,6 +8,7 @@ import * as db from './db.js';
 import { showPrivacy } from './privacy.js';
 import * as UI from './ui.js';
 import * as S from './store.js';
+import { colorsDialog } from './foldercolors.js';
 import { enterViewAs, exitViewAs } from './personal-ui.js';
 import { client } from './cloud.js';
 import { h, icon, fmtSize } from './util.js';
@@ -65,6 +66,7 @@ export async function settingsDialog({ installApp }) {
         h('select', { onchange: (e) => setNameMode(e.target.value) },
           ...[['full', tr('מילון בנייה + תרגום ברשת')], ['glossary', tr('מילון בנייה בלבד (בלי אינטרנט)')], ['off', tr('כבוי – שמות כפי שנכתבו')]].map(([v, l]) => h('option', { value: v, selected: getNameMode() === v }, l))),
         h('small', { class: 'hint-inline' }, tr('השמות מוצגים בשפת הממשק שבחרתם. השם המקורי נשמר כמו שנכתב, ובעריכת שם רואים אותו. מילים שאינן במילון נשלחות לשירות תרגום חיצוני (שמות בלבד, לא קבצים).'))),
+      row(tr('צבעי תיקיות בחיפוש ובבחירת תוכנית'), h('button', { class: 'btn sm', onclick: () => colorsDialog(() => S.resort()) }, icon('droplet', 16), tr('הדלקה, כיבוי ושינוי צבעים'))),
       row(tr('גרסת האפליקציה'), h('b', { dir: 'ltr' }, APP_VERSION)),
       h('button', { class: 'btn', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { await checkForUpdate(); } finally { b.disabled = false; } } }, icon('refresh', 18), tr('בדוק ועדכן לגרסה האחרונה')),
       isAdmin() ? workersBox() : null,

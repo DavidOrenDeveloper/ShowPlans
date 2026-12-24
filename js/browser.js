@@ -15,6 +15,7 @@ import { pickFiles } from './actions.js';
 import * as S from './store.js';
 import { canExc, exceptionsScreen } from './exceptions.js';
 import * as UI from './ui.js';
+import * as FC from './foldercolors.js';
 import * as A from './actions.js';
 import * as B from './backup.js';
 import * as db from './db.js';
@@ -809,18 +810,20 @@ function renderSearch() {
   wrap.append(h('div', { class: 'title-row' }, h('h1', {}, tr('חיפוש: {0}', q))));
   if (st.scope && !S.P.folders.has(st.scope)) st.scope = '';
   const scope = S.scopeSet(st.scope);
-  wrap.append(h('div', { class: 'scope-row' }, h('span', {}, tr('חיפוש ב:')), UI.folderScopeSelect(st.scope, (v) => { st.scope = v; renderSearch(); })));
+  wrap.append(h('div', { class: 'scope-row' }, h('span', {}, tr('חיפוש ב:')), UI.folderScopeSelect(st.scope, (v) => { st.scope = v; renderSearch(); }),
+    h('button', { class: 'btn sm', onclick: () => FC.colorsDialog(() => { const t = el.content.scrollTop; renderSearch(); el.content.scrollTop = t; }) }, icon('droplet', 16), tr('צבעי תיקיות'))));
+  const bar = FC.fcol().search, pad = bar ? FC.stripPad() : '', strip = (fid) => (bar ? FC.strip(fid) : null); // פס בצבע של התיקייה הראשית
   const { folders, plans, approx } = S.searchNames(q, scope);
   if (approx && (folders.length || plans.length)) wrap.append(h('p', { class: 'hint' }, tr('לא נמצאה התאמה לכל המילים. מוצגות תוצאות שחסרה בהן מילה אחת.')));
   if (folders.length) {
     wrap.append(h('h4', { class: 'sec' }, tr('תיקיות ({0})', folders.length)));
-    wrap.append(h('div', { class: 'result-list' }, folders.slice(0, 100).map((f) => h('button', { class: 'result', onclick: () => { location.hash = '#/f/' + f.id; } },
-      icon('folder', 20), h('span', { class: 'col' }, h('b', {}, dn(f.name)), h('small', {}, S.pathText(f.parentId)))))));
+    wrap.append(h('div', { class: 'result-list' }, folders.slice(0, 100).map((f) => h('button', { class: 'result', style: pad, onclick: () => { location.hash = '#/f/' + f.id; } },
+      strip(f.id), icon('folder', 20), h('span', { class: 'col' }, h('b', {}, dn(f.name)), h('small', {}, S.pathText(f.parentId)))))));
   }
   if (plans.length) {
     wrap.append(h('h4', { class: 'sec' }, tr('תוכניות ({0})', plans.length)));
-    wrap.append(h('div', { class: 'result-list' }, plans.slice(0, 200).map((p) => h('button', { class: 'result', onclick: () => openPlan(p) },
-      icon('file', 20), h('span', { class: 'col' }, h('b', {}, dn(p.name)), h('small', {}, S.planPathText(p)))))));
+    wrap.append(h('div', { class: 'result-list' }, plans.slice(0, 200).map((p) => h('button', { class: 'result', style: pad, onclick: () => openPlan(p) },
+      strip(p.folderId), icon('file', 20), h('span', { class: 'col' }, h('b', {}, dn(p.name)), h('small', {}, S.planPathText(p)))))));
   }
   const textBox = h('div', {}, h('h4', { class: 'sec' }, tr('טקסט בתוך קבצי PDF')), h('p', { class: 'hint' }, q.length < 2 ? tr('הקלידו לפחות 2 תווים לחיפוש בתוך הקבצים.') : tr('מחפש…')));
   wrap.append(textBox);
@@ -840,8 +843,8 @@ function renderSearch() {
       }
       textBox.append(h('div', { class: 'result-list' }, rows.map((r) => {
         const p = S.P.plans.get(r.planId);
-        return h('button', { class: 'result', onclick: () => { if (p) openPlan(p, `?page=${r.page}&q=${encodeURIComponent(q)}`); } },
-          icon('search', 20), h('span', { class: 'col' }, h('b', {}, tr('{0} – עמוד {1}', dn(p.name), r.page)), h('small', {}, S.planPathText(p)), h('span', { class: 'snip' }, r.snippet)));
+        return h('button', { class: 'result', style: pad, onclick: () => { if (p) openPlan(p, `?page=${r.page}&q=${encodeURIComponent(q)}`); } },
+          strip(p?.folderId), icon('search', 20), h('span', { class: 'col' }, h('b', {}, tr('{0} – עמוד {1}', dn(p.name), r.page)), h('small', {}, S.planPathText(p)), h('span', { class: 'snip' }, r.snippet)));
       })));
     });
   }

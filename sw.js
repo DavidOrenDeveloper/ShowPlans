@@ -1,6 +1,6 @@
 /* Service Worker – שומר את האפליקציה לעבודה Offline.
    כדי לפרסם עדכון: להעלות את הקבצים החדשים ולהגדיל את VERSION (או להריץ tools/make-sw.py <גרסה>). */
-const VERSION = '1.39.0';
+const VERSION = '1.40.0';
 const CACHE = 'plans-app-' + VERSION;
 const CORE = [
   "./",
@@ -29,6 +29,7 @@ const CORE = [
   "js/exceptions.js",
   "js/float.js",
   "js/folder-import.js",
+  "js/foldercolors.js",
   "js/glossary.js",
   "js/i18n.js",
   "js/item-merge.js",
