@@ -884,6 +884,7 @@ body.sync-bar-on .fab { bottom: calc(16px + var(--safe-b)); }
 .send-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
 .send-btn { display: flex; align-items: center; gap: 10px; justify-content: flex-start; text-align: start; min-height: 56px; }
 .send-btn span { display: flex; flex-direction: column; }
+.send-btn b { font-weight: 700; }
 .send-btn small { font-weight: 400; font-size: 12px; opacity: .85; }
 .send-btn.wa { background: #25d366; border-color: #1ebe57; color: #fff; }
 .send-grid .link-btn { grid-column: 1 / -1; background: none; border: 0; text-decoration: underline; color: var(--muted); }

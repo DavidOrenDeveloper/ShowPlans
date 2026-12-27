@@ -8,8 +8,8 @@ import { h, icon, downloadBlob } from './util.js';
 
 export const canShareFiles = (files) => { try { return !!(navigator.canShare && navigator.canShare({ files })); } catch { return false; } };
 
-async function share(files, subject, text) {
-  try { await navigator.share({ files, title: subject, text: text || subject }); return 'ok'; }
+async function share(files, subject, text, filesOnly = false) {
+  try { await navigator.share(filesOnly ? { files } : { files, title: subject, text: text || subject }); return 'ok'; }
   catch (e) { return e && e.name === 'AbortError' ? 'abort' : 'fail'; }
 }
 function dl(files) { files.forEach((f, i) => setTimeout(() => downloadBlob(f, f.name), i * 350)); }
@@ -35,12 +35,13 @@ export async function sendDialog(files, { subject = '', text = '', title = tr('�
     if (can && ch !== 'mailto') {
       const help = ch === 'mail' && IS_WIN && (s || t);
       const copied = help && await copy(t || s);
-      const r = await share(files, s, t);
+      // ב-Outlook החדש טקסט שמגיע מהשיתוף עלול לדרוס את החתימה, לכן במייל ב-Windows משתפים קבצים בלבד
+      const r = await share(files, s, t, ch === 'mail' && IS_WIN);
       if (r === 'ok' && help) { // החלון נשאר פתוח כדי שאפשר יהיה להעתיק גם את הנושא
-        note.textContent = !copied ? tr('העתיקו מכאן את הנושא והטקסט והדביקו בהודעה (Ctrl+V).')
+        note.textContent = !copied ? tr('העתיקו מכאן את הנושא והטקסט והדביקו בהודעה, מעל החתימה (Ctrl+V).')
           : !t ? tr('הנושא הועתק. הדביקו אותו בשורת הנושא (Ctrl+V).')
-            : s ? tr('הטקסט הועתק. הדביקו אותו בהודעה (Ctrl+V), ואז לחצו כאן "העתק נושא" והדביקו בשורת הנושא.')
-              : tr('הטקסט הועתק. הדביקו אותו בהודעה (Ctrl+V).');
+            : s ? tr('הטקסט הועתק. לחצו בראש ההודעה, מעל החתימה, והדביקו (Ctrl+V), ואז לחצו כאן "העתק נושא" והדביקו בשורת הנושא.')
+              : tr('הטקסט הועתק. לחצו בראש ההודעה, מעל החתימה, והדביקו (Ctrl+V).');
         note.hidden = false;
         return;
       }
