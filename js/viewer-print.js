@@ -294,6 +294,13 @@ export function installPrint(V) {
         if (cmpOnly && quality.value === 'vector') quality.value = 'img300';
       };
       fillScope();
+      const R = o.restore; // חזרה מחלון השליחה / ביטול שיתוף: אותן בחירות כמו לפני כן
+      if (R) {
+        what.value = R.what; fillScope();
+        scope.value = R.scope; rowRange.style.display = R.scope === 'range' && R.what === 'plan' ? '' : 'none';
+        for (const [el, v] of [[range, R.range], [layout, R.layout], [paper, R.paper], [orient, R.orient], [margin, R.margin], [quality, R.quality], [fname, R.fname]]) el.value = v;
+        cMk.cb.checked = R.layers.markups; cMs.cb.checked = R.layers.measurements; cLn.cb.checked = R.layers.links; remember.cb.checked = R.remember;
+      }
 
       // ---- בניית גיליונות + תצוגה מקדימה ----
       let blocks = [], sheets = [], cur = 0, sig = '', tok = 0, closed = false;
@@ -390,11 +397,13 @@ export function installPrint(V) {
       const settings = { paper: paper.value, orient: orient.value, margin: margin.value, quality: quality.value };
       if (remember.cb.checked) savePrintPrefs(settings);
       const cfg = getCfg();
+      const reopen = () => this.printDialog({ ...o, restore: { ...cfg, ...settings, fname: fname.value, remember: remember.cb.checked } });
+      let again = false;
       if (cfg.what === 'plan' && cfg.scope === 'range' && !parseRange(cfg.range, this.numPages).length) { UI.toast(tr('טווח עמודים לא תקין'), { type: 'error' }); pre?.close(); return; }
       if (sheets.length > 25 && !(await UI.confirmBox(tr('להכין {0} עמודים? זה עלול לקחת זמן ולהעמיס על המכשיר.', sheets.length), { okText: tr('המשך') }))) { pre?.close(); return; }
       const name = (safeName(fname.value.replace(/\.pdf$/i, '')) || 'plan') + '.pdf';
       let handle = null;
-      if (r === 'pdf' && !TOUCH) { handle = await askSaveHandle(name, 'application/pdf', 'PDF'); if (handle === 'cancel') return; }
+      if (r === 'pdf' && !TOUCH) { handle = await askSaveHandle(name, 'application/pdf', 'PDF'); if (handle === 'cancel') return reopen(); }
       const pb = UI.progressBox(tr('מכין להדפסה…'));
       try {
         let blob = null, comps = null;
@@ -421,15 +430,16 @@ export function installPrint(V) {
         pb.close();
         if (r === 'pdf' || r === 'send') {
           if (!blob) { const pages = []; for (const c of comps) pages.push({ jpeg: new Uint8Array(await c.blob.arrayBuffer()), W: c.W, H: c.H, wPt: c.pw, hPt: c.ph }); blob = jpegsToPdf(pages); }
-          if (r === 'send') await sendDialog([new File([blob], name, { type: 'application/pdf' })], { subject: name.replace(/\.pdf$/i, ''), title: tr('שליחת התוכנית') });
-          else await this.deliverPdf(blob, name, handle);
+          if (r === 'send') again = (await sendDialog([new File([blob], name, { type: 'application/pdf' })], { subject: name.replace(/\.pdf$/i, ''), title: tr('שליחת התוכנית'), backText: tr('חזרה להדפסה') })) === 'back';
+          else again = (await this.deliverPdf(blob, name, handle)) === 'abort';
         } else if (blob) {
-          if (TOUCH) { UI.toast(tr('ה-PDF מוכן. בתפריט השיתוף בחרו "הדפס" כדי להדפיס בלי לאבד חדות'), { ms: 6000 }); await this.deliverPdf(blob, name, null); } else this.openPdfTab(blob, name, pre);
+          if (TOUCH) { UI.toast(tr('ה-PDF מוכן. בתפריט השיתוף בחרו "הדפס" כדי להדפיס בלי לאבד חדות'), { ms: 6000 }); again = (await this.deliverPdf(blob, name, null)) === 'abort'; } else this.openPdfTab(blob, name, pre);
         } else { pre?.close(); this.sendToPrinter(comps, name.replace(/\.pdf$/, '')); }
       } catch (e) {
         console.error(e); pb.close(); pre?.close();
         UI.alertBox(tr('לא הצלחנו להכין להדפסה: ') + (e.message || e), { title: tr('שגיאה') });
       } finally { for (const b of blocks) for (const t of b.tiles) if (t.img) t.img.width = t.img.height = 0; }
+      if (again) return reopen();
     },
 
     // כל המסך (כל התוכניות הפתוחות) כתמונה אחת, באיכות לפי הזום הנוכחי
@@ -467,7 +477,7 @@ export function installPrint(V) {
       const file = new File([blob], name, { type: 'application/pdf' });
       if (handle) { await writeToHandle(handle, blob); UI.toast(tr('הקובץ נשמר (') + (handle.name || name) + ')'); return; }
       if (TOUCH && navigator.canShare && navigator.canShare({ files: [file] })) {
-        try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; }
+        try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return 'abort'; }
       }
       downloadBlob(blob, name);
       UI.toast(tr('הקובץ נשמר (') + name + ')');

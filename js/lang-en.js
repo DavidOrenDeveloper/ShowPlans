@@ -1680,6 +1680,8 @@ export const EN = {
  "הקבצים ירדו לתיקיית ההורדות ונפתחה הודעת מייל חדשה עם הנושא והטקסט. גררו את הקבצים מתיקיית ההורדות להודעה.": "The files were downloaded and a new email opened with the subject and text. Drag the files from the Downloads folder into the message.",
  "העתק נושא": "Copy subject",
  "העתק טקסט": "Copy text",
+ "חזרה להדפסה": "Back to print",
+ "כדי להדפיס, פתחו קודם תוכנית": "To print, open a plan first",
  "הנושא הועתק": "Subject copied",
  "הטקסט הועתק": "Text copied",
  "ההעתקה נכשלה": "Copy failed",

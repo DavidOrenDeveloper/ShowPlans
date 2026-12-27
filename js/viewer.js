@@ -98,6 +98,17 @@ let pickCtx = null;
 const ASSIST_TYPES = new Set(['seg', 'seg2', 'poly', 'drag', 'pen', 'aim']), EDGE_TYPES = new Set(['seg', 'drag', 'pen', 'move', 'handle', 'txtsel']);
 export function startPick(ctx) { pickCtx = ctx; }
 if (typeof window !== 'undefined') window.__viewer = () => cur;
+// Ctrl+P: חלון ההדפסה של האפליקציה, ולא הדפסת הדף של הדפדפן (שיוצאת ריקה עם כותרת וקישור). בתוך חלון ההדפסה = "הדפס"
+if (typeof window !== 'undefined') window.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || !(e.code === 'KeyP' || e.key.toLowerCase() === 'p')) return;
+  e.preventDefault(); e.stopPropagation();
+  if (e.repeat) return;
+  const open = document.querySelectorAll('.modal-back.show');
+  if (open.length) { open[open.length - 1].querySelector('.print-modal .modal-foot .btn.primary')?.click(); return; }
+  if (document.querySelector('.modal-back')) return;
+  const v = split && !split.dead ? split.active : cur;
+  if (v) v.printDialog(); else UI.toast(tr('כדי להדפיס, פתחו קודם תוכנית'));
+}, true);
 
 export async function openViewer(root, planId, opts = {}) {
   if (split && !split.dead) { await split.routeOpen(planId, opts); return; }

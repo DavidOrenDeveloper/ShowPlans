@@ -25,7 +25,7 @@ export function toast(msg, { type = '', ms = 3200 } = {}) {
 }
 
 // ---------- דיאלוג ----------
-export function openModal({ title, body, buttons = [], wide = false, cancelable = true, className = '' }) {
+export function openModal({ title, body, buttons = [], wide = false, cancelable = true, className = '', backValue }) { // backValue: הערך שמוחזר בלחיצה על "אחורה" של המכשיר
   let resolve;
   const promise = new Promise((r) => { resolve = r; });
   const back = h('div', { class: 'modal-back' });
@@ -66,7 +66,7 @@ export function openModal({ title, body, buttons = [], wide = false, cancelable 
   }
   document.addEventListener('keydown', onKey, true);
   root().appendChild(back);
-  if (cancelable) layerH = pushLayer(() => { layerH = null; m.close(undefined); }); // "אחורה" של אנדרואיד סוגר את החלון
+  if (cancelable) layerH = pushLayer(() => { layerH = null; m.close(backValue); }); // "אחורה" של אנדרואיד סוגר את החלון
   requestAnimationFrame(() => back.classList.add('show'));
   setTimeout(() => { const f = box.querySelector('[autofocus], input, textarea, select'); if (f && !('ontouchstart' in window)) f.focus(); }, 60);
   return m;

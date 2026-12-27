@@ -2,7 +2,7 @@
 // בדפדפן אי אפשר לפתוח את Outlook עם קובץ מצורף ישירות. הדרך האמינה היא תפריט השיתוף של המערכת (טלפון ו-Windows),
 // שבו בוחרים Outlook / וואטסאפ והקבצים כבר מצורפים. כשאין שיתוף קבצים: הקבצים יורדים ונפתח חלון מייל/וואטסאפ עם הנושא והטקסט.
 // Outlook החדש ב-Windows מקבל מתפריט השיתוף רק את הקבצים, ולכן הנושא / הטקסט מועתקים ללוח להדבקה.
-import { t as tr } from './i18n.js';
+import { t as tr, CHEV_BACK } from './i18n.js';
 import * as UI from './ui.js';
 import { h, icon, downloadBlob } from './util.js';
 
@@ -17,8 +17,8 @@ function dl(files) { files.forEach((f, i) => setTimeout(() => downloadBlob(f, f.
 const IS_WIN = /Windows/i.test(navigator.userAgent);
 async function copy(s) { try { await navigator.clipboard.writeText(s); return true; } catch { return false; } }
 
-// חלון שליחה. files: מערך File. אפשר לתת פונקציה שמכינה את הקבצים (נקראת אחרי הלחיצה, ואז השיתוף נפתח בלחיצה נוספת)
-export async function sendDialog(files, { subject = '', text = '', title = tr('שליחה') } = {}) {
+// חלון שליחה. backText: כפתור חזרה לחלון הקודם (החלון מחזיר 'back'). files: מערך File. אפשר לתת פונקציה שמכינה את הקבצים (נקראת אחרי הלחיצה, ואז השיתוף נפתח בלחיצה נוספת)
+export async function sendDialog(files, { subject = '', text = '', title = tr('שליחה'), backText = '' } = {}) {
   files = files.filter(Boolean);
   if (!files.length) return;
   const can = canShareFiles(files);
@@ -66,6 +66,7 @@ export async function sendDialog(files, { subject = '', text = '', title = tr('�
       bt('download', tr('הורד למכשיר'), '', 'download'),
       can ? h('button', { class: 'btn sm link-btn', onclick: () => go('mailto') }, tr('פתח הודעת מייל ריקה עם הנושא (הקבצים יורדו)')) : null),
     !can ? h('p', { class: 'hint' }, tr('הדפדפן הזה לא תומך בצירוף קבצים אוטומטי. בטלפון ובמחשב Windows (Chrome / Edge) הקבצים מצורפים אוטומטית.')) : null);
-  m = UI.openModal({ title, body: content, wide: true, buttons: [{ text: tr('סגור'), value: null }] });
+  m = UI.openModal({ title, body: content, wide: true, backValue: backText ? 'back' : undefined,
+    buttons: [backText ? { text: backText, icon: CHEV_BACK, value: 'back' } : null, { text: tr('סגור'), value: null }].filter(Boolean) });
   return m.promise;
 }
