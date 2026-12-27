@@ -2,6 +2,8 @@
 // + קנבס פירוט (רק האזור הנראה ברזולוציה מלאה, נצבע מחדש אחרי כל זום/הזזה).
 // כך אפשר להגדיל עד רמות גבוהות מאוד בלי ליצור קנבס ענק, והקווים והטקסט נשארים חדים.
 
+import * as PC from './pagecache.js';
+
 function tintCanvas(ctx, x, y, w, hh, color) {
   // טשטוש צבע: קווים שחורים הופכים לצבע, רקע לבן נשאר לבן
   ctx.save();
@@ -25,6 +27,8 @@ export const safeK = () => { try { const v = parseFloat(localStorage.getItem('pl
 const crumb = (o) => { try { localStorage.setItem('plans.crumb', JSON.stringify({ ...o, t: Date.now() })); } catch { /* ignore */ } };
 const MAX_BASE_PIXELS = IOS ? [5e6, 4e6, 3e6, 2.2e6][LM_LVL] : 14e6;
 const BASE_SIDE = IOS ? 2600 : 3200; // צלע ארוכה מרבית של קנבס הבסיס
+const PV_SIDE = IOS ? 1800 : 2400, PV_PIXELS = IOS ? 2e6 : 4e6; // תמונת ביניים: התקדמות הציור בפתיחה ראשונה, או תמונה שמורה בפתיחה חוזרת
+const PV_STORE = (IOS || COARSE ? 40 : 150) * 1024 * 1024; // נפח מרבי של התמונות השמורות במכשיר
 
 
 
@@ -207,7 +211,8 @@ const ctxOpts = () => { try { return localStorage.getItem('plans.wrf') === '0' ?
 // המשך הרינדור מיד (ולא בפריים הבא של המסך): הקנבס לא מוצג עד הסיום, כך שאין סיבה לחכות לציור המסך
 const tickQ = []; let tickCh = null;
 try { tickCh = new MessageChannel(); tickCh.port1.onmessage = () => { const f = tickQ.shift(); if (f) f(); }; } catch { tickCh = null; }
-const fastTask = (task) => { task.onContinue = (cont) => { if (tickCh) { tickQ.push(cont); tickCh.port2.postMessage(0); } else setTimeout(cont, 0); }; return task; };
+const tick = (f) => { if (tickCh) { tickQ.push(f); tickCh.port2.postMessage(0); } else setTimeout(f, 0); };
+const fastTask = (task) => { task.onContinue = tick; return task; };
 
 // שחרור מיידי של זיכרון הפיקסלים (אחרת הוא ממתין לאיסוף זבל, ובמסמכים כבדים זה מצטבר לגיגות)
 function freeCanvas(c) { try { c.width = 0; c.height = 0; } catch { /* ignore */ } }
@@ -225,6 +230,8 @@ export class Layer {
     this.base = null; this.detail = null; this.baseK = 1;
     this.baseGen = 0; this.gen = 0; this.dState = null;
     this.baseTask = null; this.dTask = null;
+    this.cacheId = null; // מזהה הגרסה: מפעיל תמונת ביניים ותמונה שמורה (רק בשכבות העמוד של הצופה)
+    this.onPreview = null; this._hold = null; this._dBusy = 0; this._moved = 0;
   }
 
   // צבע CSS לשכבה (שחור -> צבע, לבן נשאר לבן) בלי לרנדר מחדש: div עם mix-blend-mode: lighten מעל העמוד
@@ -258,11 +265,52 @@ export class Layer {
     c.className = 'pg-base';
     c.style.width = this.pw + 'px';
     c.style.height = this.ph + 'px';
+    c._ph = true; this._cached = false; this._dWait = false; this.baseFail = false;
     this.base = c; this.baseOk = false; // מציין מקום לבן עד שהרינדור מסתיים (בלי זיכרון פיקסלים)
     this.el.appendChild(c);
     this._raiseTint();
+    this._pvLook = this.cacheId ? this._loadPreview(c) : null;
     return this.renderBase();
   }
+
+  // ---------- תמונת ביניים ----------
+  _pvKey() { return `${this.cacheId}:${this.page.pageNumber}:${this.rot || 0}`; }
+  // קריאת התמונה השמורה במקביל לפתיחת קובץ ה-PDF, כדי שתהיה מוכנה ברגע שהעמוד ידוע
+  prefetch(vid, n, rot) {
+    this._pre?.p.then((im) => im?.close());
+    this._pre = { key: `${vid}:${n}:${rot || 0}`, p: this._readPreview(`${vid}:${n}:${rot || 0}`) };
+  }
+  async _readPreview(key) { try { const b = await PC.get(key); return b ? await createImageBitmap(b) : null; } catch { return null; } }
+  _pvSize() {
+    const k = Math.min(this.baseK, PV_SIDE / Math.max(this.pw, this.ph), Math.sqrt(PV_PIXELS / (this.pw * this.ph)));
+    return [Math.max(1, Math.round(this.pw * k)), Math.max(1, Math.round(this.ph * k))];
+  }
+  _paintPreview(ph, src) {
+    const [w, hh] = this._pvSize();
+    if (ph.width !== w || ph.height !== hh) { ph.width = w; ph.height = hh; }
+    const x = ph.getContext('2d', ctxOpts());
+    x.drawImage(src, 0, 0, w, hh);
+    if (this.tint) tintCanvas(x, 0, 0, w, hh, this.tint);
+  }
+  async _loadPreview(ph) {
+    try {
+      const key = this._pvKey(), pre = this._pre; this._pre = null;
+      if (pre && pre.key !== key) pre.p.then((x) => x?.close());
+      const im = await (pre && pre.key === key ? pre.p : this._readPreview(key));
+      if (!im) return;
+      if (ph === this.base) { this._paintPreview(ph, im); this._cached = true; this.onPreview?.(); }
+      im.close();
+    } catch { /* בלי תמונה שמורה – פתיחה רגילה */ } finally { if (ph === this.base) this._pvLook = null; }
+  }
+  _savePreview(c) {
+    try {
+      const [w, hh] = this._pvSize(), key = this._pvKey(), vid = this.cacheId;
+      const o = document.createElement('canvas'); o.width = w; o.height = hh;
+      const x = o.getContext('2d', ctxOpts()); x.imageSmoothingQuality = 'high'; x.drawImage(c, 0, 0, w, hh);
+      setTimeout(() => o.toBlob((b) => { freeCanvas(o); if (b) PC.put(key, vid, b, PV_STORE); }, 'image/webp', 0.9), 400);
+    } catch { /* ignore */ }
+  }
+  _release() { const f = this._hold; this._hold = null; if (f) tick(f); }
 
   // אובדן קנבס (זיכרון כרטיס מסך): מציירים מחדש במקום להשאיר מסך לבן
   _watch(c) {
@@ -278,13 +326,24 @@ export class Layer {
     if (!this.base || !this.page) return;
     const gen = ++this.baseGen;
     this.baseTask?.cancel();
-    const ph = this.base;
+    this._hold = null;
+    const ph = this.base, t0 = performance.now();
     // מרנדרים לקנבס מנותק ומחליפים בסיום: בלי ציור מסך באמצע (מהיר יותר בתוכניות כבדות), והתמונה הקודמת נשארת עד שהחדשה מוכנה
     const c = document.createElement('canvas');
-    c.width = ph.width; c.height = ph.height;
+    c.width = Math.max(1, Math.ceil(this.pw * this.baseK)); c.height = Math.max(1, Math.ceil(this.ph * this.baseK));
     const ctx = c.getContext('2d', ctxOpts());
     const fc = mkCtx(ctx, c.width, c.height, false);
     const task = fastTask(this.page.render({ canvas: null, canvasContext: fc, viewport: this.vp(this.baseK), background: '#ffffff' }));
+    let nextPv = t0 + 150, pvGap = 250;
+    task.onContinue = (cont) => {
+      if (this._dBusy) { this._hold = cont; return; } // האזור שהמשתמש מסתכל עליו קודם לבסיס
+      const now = performance.now();
+      if (ph._ph && this.cacheId && !this._cached && !this._pvLook && ph === this.base && now > nextPv) { // פתיחה ראשונה: מציגים את התוכנית תוך כדי הציור
+        try { this._paintPreview(ph, c); } catch { /* ignore */ }
+        const e = performance.now(); nextPv = e + Math.max(pvGap *= 1.6, (e - now) * 15); // מרווחים גדלים, כדי לא להאט את הציור עצמו
+      }
+      if (now - this._moved < 150) setTimeout(cont, 12); else tick(cont); // בזמן גרירה/זום משאירים מקום לתנועה חלקה
+    };
     this.baseTask = task;
     try { await task.promise; } catch (e) {
       freeCanvas(c);
@@ -292,12 +351,14 @@ export class Layer {
       console.error(e);
       // כשל ברינדור (בד"כ זיכרון): מנסים שוב ברזולוציה נמוכה יותר. החדות בזום לא נפגעת – קנבס הפירוט מצויר תמיד ברזולוציה מלאה
       if (gen === this.baseGen && tries < 2 && ph === this.base) {
-        this.baseK *= 0.7; ph.width = Math.max(1, Math.ceil(this.pw * this.baseK)); ph.height = Math.max(1, Math.ceil(this.ph * this.baseK));
+        this.baseK *= 0.7;
         return this.renderBase(tries + 1);
       }
+      if (gen === this.baseGen) this._afterBase(true);
       return;
     } finally { disposeCtx(fc); }
     if (gen !== this.baseGen || ph !== this.base) { freeCanvas(c); return; }
+    if (this.cacheId && !this._cached && performance.now() - t0 > 300) { this._cached = true; this._savePreview(c); }
     if (this.tint) tintCanvas(ctx, 0, 0, c.width, c.height, this.tint);
     c.className = ph.className; c.style.cssText = ph.style.cssText;
     this._watch(c);
@@ -305,10 +366,19 @@ export class Layer {
     this.base = c; this.baseOk = true;
     freeCanvas(ph);
     if (this._last) this.place(...this._last);
+    this._afterBase();
+  }
+  // פירוט שחיכה לסיום הבסיס (ראו renderDetail)
+  _afterBase(failed = false) {
+    this.baseFail = failed;
+    if (!this._dWait || !this._last || !this._dArgs) return;
+    this._dWait = false;
+    const [scale, tx, ty, dpr] = this._last; this.renderDetail(scale, tx, ty, this._dArgs[0], this._dArgs[1], dpr, this._dArgs[2]);
   }
 
   // מיקום קנבס הבסיס לפי מצב התצוגה
   place(scale, tx, ty, dpr) {
+    const l = this._last; if (l && (l[0] !== scale || l[1] !== tx || l[2] !== ty)) this._moved = performance.now();
     this._last = [scale, tx, ty, dpr];
     const ex = tx + this.sx + this.dx * scale;
     const ey = ty + this.dy * scale;
@@ -335,7 +405,7 @@ export class Layer {
   }
 
   removeDetail() {
-    this.gen++;
+    this.gen++; this._dWait = false;
     this.dTask?.cancel();
     if (this.detail) { freeCanvas(this.detail); this.detail.remove(); this.detail = null; this.dState = null; }
   }
@@ -351,6 +421,9 @@ export class Layer {
     const ex0 = tx + this.sx + this.dx * scale, ey0 = ty + this.dy * scale, pwS = this.pw * k0, phS = this.ph * k0;
     const visFrac = (Math.max(0, Math.min(W, ex0 + pwS) - Math.max(0, ex0)) * Math.max(0, Math.min(H, ey0 + phS) - Math.max(0, ey0))) / Math.max(1, pwS * phS);
     if (k0 * dpr <= this.baseK * 1.02 && (this.baseOk || visFrac > 0.6)) { this.removeDetail(); return; }
+    // רואים כמעט את כל העמוד והבסיס עוד מצויר: קודם הבסיס ואז הפירוט. שני רינדורים מלאים במקביל מעכבים זה את זה ומכפילים זיכרון
+    this._dWait = !!this.cacheId && !this.baseOk && !this.baseFail && visFrac > 0.6;
+    if (this._dWait) { this.gen++; this.dTask?.cancel(); return; }
     const gen = ++this.gen;
     this.dTask?.cancel();
     let d = dpr;
@@ -378,12 +451,12 @@ export class Layer {
       ctx.fillRect(ox, oy, this.pw * k, this.ph * k);
       const fc = mkCtx(ctx, cw, ch);
       const task = fastTask(this.page.render({ canvas: null, canvasContext: fc, viewport: vp, transform: [1, 0, 0, 1, ox, oy], background: 'rgba(0,0,0,0)' }));
-      this.dTask = task;
+      this.dTask = task; this._dBusy = gen;
       try { await task.promise; } catch (e) {
         freeCanvas(c); // רינדור שבוטל (המשך זום/הזזה): משחררים מיד את הקנבס שלא ישמש
         if (e && e.name === 'RenderingCancelledException') return;
         console.error(e); return;
-      } finally { disposeCtx(fc); }
+      } finally { disposeCtx(fc); if (this._dBusy === gen) { this._dBusy = 0; this._release(); } }
     } else {
       const X0 = Math.max(0, Math.floor(ox)), Y0 = Math.max(0, Math.floor(oy)), X1 = Math.min(cw, Math.ceil(ox + this.pw * k)), Y1 = Math.min(ch, Math.ceil(oy + this.ph * k));
       for (let ty0 = Y0; ty0 < Y1; ty0 += TS) for (let tx0 = X0; tx0 < X1; tx0 += TS) {
@@ -433,13 +506,14 @@ export class Layer {
   }
 
   cancel() {
-    this.gen++; this.baseGen++;
+    this.gen++; this.baseGen++; this._hold = null; this._dWait = false;
     try { this.baseTask?.cancel(); } catch { /* ignore */ }
     try { this.dTask?.cancel(); } catch { /* ignore */ }
   }
 
   destroy() {
     this.cancel();
+    this._pre?.p.then((im) => im?.close()); this._pre = null;
     this.el.remove();
     this.page?.cleanup?.();
   }

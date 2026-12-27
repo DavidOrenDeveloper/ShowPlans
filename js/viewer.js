@@ -336,6 +336,7 @@ class Viewer {
     this.version = ver;
     this.loading.style.display = '';
     this.loading.textContent = tr('טוען תוכנית…');
+    if (ver) { const n0 = o.page || lastView.get(vid + ':last') || 1; this.layerA.prefetch(vid, n0, rotOf(vid, n0)); }
     const blob = await S.getFileBlob(vid);
     if (!blob || !ver || ver.broken) { this.showFallback(blob ? tr('ה-Viewer הפנימי לא הצליח לפתוח את הקובץ הזה.') : tr('הקובץ לא נמצא באחסון המקומי.')); return; }
     let doc;
@@ -512,7 +513,7 @@ class Viewer {
       const pg = await this.doc.getPage(n);
       if (tok !== this.pageToken || this.dead || !this.cont) return;
       L.n = n;
-      L.rot = rotOf(this.version.id, n);
+      L.rot = rotOf(this.version.id, n); L.cacheId = this.version.id;
       L.setPage(pg);
     }
     this.placeNeighbors();
@@ -628,6 +629,8 @@ class Viewer {
     this.clearRegion();
     this.rot = rotOf(this.version.id, n); this.layerA.rot = this.rot;
     this.measure();
+    this.layerA.cacheId = this.version.id;
+    this.layerA.onPreview = () => { if (token === this.pageToken) this.loading.style.display = 'none'; };
     this.layerA.setPage(page).then(() => { if (token === this.pageToken) this.loading.style.display = 'none'; });
     this.pw = this.layerA.pw; this.ph = this.layerA.ph;
     this.updateRotTransform();

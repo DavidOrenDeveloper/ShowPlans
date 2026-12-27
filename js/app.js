@@ -6,7 +6,7 @@ import * as S from './store.js';
 import * as UI from './ui.js';
 import * as A from './actions.js';
 import * as db from './db.js';
-import { setPasswordHandler } from './pdfio.js';
+import { setPasswordHandler, getLib } from './pdfio.js';
 import { mountBrowser, show, installApp } from './browser.js';
 import { settingsDialog } from './settings.js';
 import { openViewer, closeViewer } from './viewer.js';
@@ -98,6 +98,7 @@ async function main() {
   try { // אחרי החלפת שפה (טעינה מחדש) חוזרים לחלון ההגדרות שהיה פתוח
     if (sessionStorage.getItem('plans.reopen') === 'settings') { sessionStorage.removeItem('plans.reopen'); settingsDialog({ installApp }); }
   } catch { /* ignore */ }
+  (window.requestIdleCallback || ((f) => setTimeout(f, 800)))(() => { getLib().catch(() => {}); }); // מנוע ה-PDF מוכן לפני שפותחים תוכנית
   registerSW();
   verifyAfterBoot();
   // אם הדף קרס בפעם הקודמת (למשל מחוסר זיכרון בזום גבוה) – אין מי שיכתוב ליומן, אז בפתיחה הבאה רושמים מה היה בעיצומו

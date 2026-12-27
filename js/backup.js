@@ -1,6 +1,7 @@
 // גיבוי ושחזור לקובץ ZIP יחיד + הורדת פריטים נבחרים
 import { t as tr, LOCALE } from './i18n.js';
 import * as db from './db.js';
+import * as PC from './pagecache.js';
 import * as S from './store.js';
 import * as UI from './ui.js';
 import { buildZip, readZip, crc32 } from './zip.js';
@@ -81,7 +82,7 @@ export async function importFlow() {
     const add = mode.v === 'add';
     const maps = { f: new Map(), p: new Map(), v: new Map() };
     const mp = (map, id) => { if (!add) return id; if (!map.has(id)) map.set(id, uid()); return map.get(id); };
-    if (!add) { await db.clearAll(); }
+    if (!add) { await db.clearAll(); PC.clear(); }
     const folders = data.folders.map((f) => ({ ...f, id: mp(maps.f, f.id), parentId: f.parentId ? mp(maps.f, f.parentId) : null }));
     const plans = data.plans.map((p) => ({ ...p, id: mp(maps.p, p.id), folderId: p.folderId ? mp(maps.f, p.folderId) : null, currentVersionId: mp(maps.v, p.currentVersionId) }));
     await db.putMany('folders', folders);

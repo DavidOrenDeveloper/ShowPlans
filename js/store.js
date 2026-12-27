@@ -8,6 +8,7 @@ import { applyOverlay, unwrap } from './overlay.js';
 import * as OVR from './overrides.js';
 import { getSort, getManual } from './order.js';
 import * as SS from './smartsearch.js';
+import * as PC from './pagecache.js';
 
 export { unwrap };
 
@@ -314,6 +315,7 @@ async function purge({ folderIds = [], planIds = [], versionIds = [] }, { silent
     for (const id of planIds) t.objectStore('plans').delete(id);
     for (const id of folderIds) t.objectStore('folders').delete(id);
   });
+  PC.drop(versionIds);
   if (!silent) hooks.purged({ folderIds, planIds, versionIds });
 }
 // מחיקה מקומית בלבד (בעקבות שינוי בענן) – לא יוצרת מחיקה בענן

@@ -2,6 +2,7 @@
 // תיקיות, תוכניות, גרסאות וקבצי ה-PDF (ב-Google Drive), וגם סימונים/מדידות/כיולים/קישורים (item-sync.js).
 import { t as tr, LOCALE } from './i18n.js';
 import * as db from './db.js';
+import * as PC from './pagecache.js';
 import * as S from './store.js';
 import * as UI from './ui.js';
 import { cloud, client, isCloud, isAdmin, levelOfFolder, levelOfPlan, callFn, authHeaders, fnUrl, loadGrants } from './cloud.js';
@@ -666,6 +667,7 @@ export async function removeFromDevice(o) {
   const bytes = list.reduce((s, x) => s + (x.v.size || 0), 0);
   if (!(await UI.confirmBox(tr('להסיר {0} קבצים ({1}) מהמכשיר? התוכניות נשארות בענן, והסימונים נשמרים. כשתפתחו תוכנית היא תרד שוב (צריך קליטה).', list.length, fmtSize(bytes)), { title: tr('פינוי מקום'), okText: tr('הסר מהמכשיר') }))) return;
   for (const x of list) { try { await db.del('files', x.v.id); localFiles.delete(x.v.id); } catch (e) { console.error(e); } }
+  PC.drop(list.map((x) => x.v.id));
   localSubs.forEach((f) => { try { f(); } catch { /* ignore */ } });
   UI.toast(tr('הוסרו {0} קבצים, התפנו כ-{1}', list.length, fmtSize(bytes)), { ms: 4000 });
 }
