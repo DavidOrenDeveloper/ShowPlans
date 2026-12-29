@@ -7,7 +7,7 @@ import { previewPlan } from './plan-preview.js';
 import * as diag from './diag.js';
 import * as S from './store.js';
 import * as db from './db.js';
-import { folderLevelFrom, planLevelFrom, cloud, client, isCloud, isAdmin, signIn, signOut, chooseLocal, requestPasswordReset, setNewPassword, callFn, localDataSummary, copyLocalIntoCurrent, switchToLogin } from './cloud.js';
+import { folderLevelFrom, planLevelFrom, frozenUser, cloud, client, isCloud, isAdmin, signIn, signOut, chooseLocal, requestPasswordReset, setNewPassword, callFn, localDataSummary, copyLocalIntoCurrent, switchToLogin } from './cloud.js';
 import { syncStatus, onSyncStatus, syncNow, onProgress, schedulePull } from './cloud-sync.js';
 
 // ---------- מסך כניסה ----------
@@ -54,6 +54,20 @@ export function loginScreen() {
     document.body.append(box);
     setTimeout(() => email.focus(), 80);
   });
+}
+
+// עובד שהמנהל הסיר לו את כל הגישה: מסך הודעה מעל הכול. נעלם מעצמו כשהגישה מוחזרת
+let frozenBox = null;
+export function frozenScreen(on) {
+  if (!on) { frozenBox?.remove(); frozenBox = null; return; }
+  if (frozenBox) return;
+  const btn = h('button', { class: 'btn primary block', onclick: async () => { btn.disabled = true; try { await syncNow(); } finally { btn.disabled = false; } if (frozenBox) UI.toast(tr('הגישה עדיין לא הוחזרה')); } }, icon('refresh', 18), tr('בדוק שוב'));
+  frozenBox = h('div', { class: 'login-screen' }, h('div', { class: 'login-card' },
+    h('div', { class: 'logo big' }, icon('lock', 30)),
+    h('h1', {}, tr('אין לך גישה כרגע')),
+    h('p', { class: 'hint' }, tr('המנהל הסיר את הגישה שלך לתוכניות. הסימונים שלך שמורים, ואם הגישה תוחזר הכול יופיע שוב.')),
+    btn, h('button', { class: 'btn ghost block', onclick: () => signOut() }, icon('logout', 18), tr('התנתק'))));
+  document.body.append(frozenBox);
 }
 
 // בחירת סיסמה חדשה (אחרי קישור "שכחתי סיסמה", או משינוי סיסמה מתוך החשבון)
@@ -255,20 +269,38 @@ async function editUserName(u, done) {
   done && done(name);
 }
 
+// הסרת גישה / מחיקה והחזרה שלהן. בשרת רק נרשם שהעובד מוקפא וההרשאות לא נוגעים בהן, ולכן ההחזרה מדויקת וכמעט בלי תעבורה.
+// מעדכן את u במקום, בלי לטעון שוב את הרשימה. action: block / unblock / remove / restore
+async function setWorkerState(u, action) {
+  const { data, error } = await client().rpc('set_worker_state', { p_user: u.id, p_action: action });
+  if (error) throw new Error(error.code === 'PGRST202' ? tr('צריך להריץ פעם אחת ב-Supabase את הקובץ supabase/update-v4.sql (הסרת גישה ומחיקה עם אפשרות החזרה). שום דבר לא השתנה.') : error.message);
+  u.blocked_at = data.blocked_at; u.removed_at = data.removed_at;
+  if (!data.ban) diag.warn('worker-state', tr('חסימת הכניסה לחשבון לא התאפשרה. העובד לא רואה כלום, אבל יכול להתחבר'), { id: u.id });
+}
+const whenText = (t) => new Date(t).toLocaleDateString(LOCALE);
+
 export async function usersDialog() {
   const list = h('div', { class: 'users' });
   const m = UI.openModal({ title: tr('ניהול עובדים'), wide: true, body: h('div', {}, list), buttons: [{ text: tr('סגור'), value: true }] });
+  let data = [];
   async function load() {
     list.replaceChildren(h('p', { class: 'hint' }, tr('טוען…')));
-    const { data, error } = await client().from('profiles').select('*').order('created_at');
-    if (error) { list.replaceChildren(h('p', { class: 'msg' }, tr('שגיאה: ') + error.message)); return; }
+    const r = await client().from('profiles').select('*').order('created_at');
+    if (r.error) { list.replaceChildren(h('p', { class: 'msg' }, tr('שגיאה: ') + r.error.message)); return; }
+    data = r.data; paint();
+  }
+  const setState = (u, action, msg) => run(async () => { await setWorkerState(u, action); paint(); UI.toast(msg); });
+  function paint() {
+    const removed = data.filter((u) => u.removed_at);
     list.replaceChildren(
-      ...data.map((u) => h('div', { class: 'user-row' },
-        h('div', { class: 'u-main' }, h('b', {}, u.display_name || u.email), h('small', { dir: 'ltr' }, u.email), h('span', { class: 'role-badge' }, u.role === 'admin' ? tr('מנהל') : tr('עובד'))),
+      ...data.filter((u) => !u.removed_at).map((u) => h('div', { class: 'user-row' },
+        h('div', { class: 'u-main' }, h('b', {}, u.display_name || u.email), h('small', { dir: 'ltr' }, u.email), h('span', { class: 'role-badge' }, u.role === 'admin' ? tr('מנהל') : tr('עובד')),
+          frozenUser(u) ? h('small', {}, tr('הגישה הוסרה ב-{0}. ההרשאות שמורות.', whenText(u.blocked_at))) : null),
         h('button', { class: 'btn sm', title: tr('שינוי שם'), onclick: () => editUserName(u, () => load()) }, icon('edit', 15), tr('שם')),
         u.id === cloud.user.id ? h('small', {}, tr('אתה')) : h('div', { class: 'u-btns' },
           u.role === 'admin' ? null : h('button', { class: 'btn sm', onclick: () => workerAccessDialog(u.id) }, tr('גישה לתוכניות')),
-          u.role === 'admin' ? null : (() => { // הרשאה למסך החריגים: ללא / צפייה / עריכה
+          frozenUser(u) ? h('button', { class: 'btn sm primary', onclick: () => setState(u, 'unblock', tr('הגישה של {0} הוחזרה כמו שהייתה', u.display_name || u.email)) }, tr('החזר את הגישה')) : null,
+          u.role === 'admin' || frozenUser(u) ? null : (() => { // הרשאה למסך החריגים: ללא / צפייה / עריכה
             const lv = (u.perms && u.perms.exc) || 'none';
             const names = { none: tr('חריגים: ללא'), view: tr('חריגים: צפייה'), edit: tr('חריגים: עריכה') };
             return h('button', { class: 'btn sm' + (lv !== 'none' ? ' primary' : ''), title: tr('מי רואה ומסמן חריגים. לחיצה מחליפה: ללא → צפייה → עריכה'), onclick: async () => {
@@ -282,7 +314,15 @@ export async function usersDialog() {
           h('button', { class: 'btn sm', onclick: () => exportData(u) }, tr('ייצוא מידע')),
           h('button', { class: 'btn sm danger', onclick: () => eraseData(u) }, tr('מחק מידע')),
           h('button', { class: 'btn sm', onclick: async () => { const r = u.role === 'admin' ? 'worker' : 'admin'; if (await UI.confirmBox(r === 'admin' ? tr('להפוך את {0} למנהל? הוא יראה ויערוך הכול.', u.email) : tr('להפוך את {0} לעובד?', u.email))) { await run(() => callFn('admin-users', { action: 'setRole', userId: u.id, role: r })); load(); } } }, u.role === 'admin' ? tr('הפוך לעובד') : tr('הפוך למנהל')),
-          h('button', { class: 'btn sm danger', onclick: async () => { if (await UI.confirmBox(tr('למחוק את המשתמש {0}? הסימונים שלו יישארו.', u.email), { danger: true, okText: tr('מחק') })) { await run(() => callFn('admin-users', { action: 'delete', userId: u.id })); load(); } } }, tr('מחק'))))),
+          h('button', { class: 'btn sm danger', onclick: async () => { if (await UI.confirmBox(tr('למחוק את המשתמש {0}? הוא לא יוכל להיכנס ולא יראה כלום. הסימונים שלו יישארו, ואפשר לשחזר אותו עם כל ההרשאות מהרשימה "עובדים שנמחקו".', u.email), { danger: true, okText: tr('מחק') })) await setState(u, 'remove', tr('{0} נמחק. אפשר לשחזר מ"עובדים שנמחקו"', u.display_name || u.email)); } }, tr('מחק'))))),
+      ...(removed.length ? [h('h3', {}, tr('עובדים שנמחקו ({0})', removed.length)), ...removed.map((u) => h('div', { class: 'user-row' },
+        h('div', { class: 'u-main' }, h('b', {}, u.display_name || u.email), h('small', { dir: 'ltr' }, u.email), h('small', {}, tr('נמחק ב-{0}. ההרשאות והסימונים שמורים.', whenText(u.removed_at)))),
+        h('div', { class: 'u-btns' },
+          h('button', { class: 'btn sm primary', onclick: () => setState(u, 'restore', tr('{0} שוחזר עם כל מה שהיה לו', u.display_name || u.email)) }, tr('שחזר')),
+          h('button', { class: 'btn sm danger', onclick: async () => {
+            if (!(await UI.confirmBox(tr('למחוק לצמיתות את {0}? החשבון, ההרשאות והשיתופים שלו יימחקו ואי אפשר יהיה לשחזר. הסימונים יישארו, אבל בלי השם שלו.', u.email), { title: tr('מחיקה לצמיתות'), danger: true, okText: tr('מחק לצמיתות') }))) return;
+            if (await run(() => callFn('admin-users', { action: 'delete', userId: u.id }))) { data = data.filter((x) => x !== u); paint(); }
+          } }, tr('מחק לצמיתות')))))] : []),
       newUserForm());
   }
   async function run(fn) { try { return await fn(); } catch (e) { UI.alertBox(e.message, { title: tr('שגיאה') }); return null; } }
@@ -292,6 +332,8 @@ export async function usersDialog() {
     const pw = h('input', { dir: 'ltr', value: genPass() });
     return h('div', { class: 'form new-user' }, h('h3', {}, tr('הוספת עובד')), name, em, h('label', {}, tr('סיסמה (אפשר לשנות)')), pw,
       h('button', { class: 'btn primary', onclick: async () => {
+        const old = data.find((u) => u.removed_at && (u.email || '').toLowerCase() === em.value.trim().toLowerCase());
+        if (old) { UI.alertBox(tr('העובד {0} נמצא ברשימת "עובדים שנמחקו". אפשר לשחזר אותו משם עם כל ההרשאות, או למחוק אותו לצמיתות וליצור מחדש.', old.email), { title: tr('העובד כבר קיים') }); return; }
         const r = await run(() => callFn('admin-users', { action: 'create', name: name.value, email: em.value, password: pw.value }));
         if (r) { await UI.alertBox(tr('העובד נוצר.\nאימייל: {0}\nסיסמה: {1}\n\nמסרו לו אותם. מומלץ לשמור את הסיסמה כעת, היא לא תוצג שוב.', em.value, pw.value), { title: tr('נוצר') }); load(); }
       } }, icon('plus', 18), tr('צור עובד')));
@@ -321,6 +363,7 @@ export async function usersDialog() {
 }
 
 // ---------- הרשאות לתיקייה/תוכנית (מנהל) ----------
+const FROZEN_TEXT = () => tr('כל הגישה שלו הוסרה. כדי לשנות הרשאות צריך קודם להחזיר אותה (במסך "עובדים").');
 // שמירת רמה אחת לעובד על כמה תיקיות/תוכניות, במעט בקשות. תמיד לפי מה שקיים כרגע בשרת ולא לפי מה שנטען לחלון,
 // כדי שהרשאה שכבר נשמרה (לחיצה כפולה, רשת שנקטעה, מכשיר אחר) תתעדכן ולא תיכשל על כפילות.
 async function saveGrants(userId, targets, level) {
@@ -361,9 +404,10 @@ export async function grantsDialog({ folderId = null, planId = null }) {
   ]);
   const err = uRes.error || gF.error || gP.error;
   if (err) { body.append(h('p', { class: 'msg' }, tr('שגיאה: ') + err.message)); return m.promise; }
-  const users = uRes.data || [], all = [...(gF.data || []), ...(gP.data || [])];
+  const users = (uRes.data || []).filter((u) => !u.removed_at), all = [...(gF.data || []), ...(gP.data || [])];
   if (!users.length) { body.append(h('p', { class: 'msg' }, tr('עוד אין עובדים. צרו עובד דרך "עובדים" בתפריט הצד.'))); return m.promise; }
   const parentId = plan ? plan.folderId || null : S.P.folders.get(folderId)?.parentId || null;
+  const frozen = (uid) => frozenUser(users.find((u) => u.id === uid));
   const ug = (uid) => all.filter((g) => g.user_id === uid);
   const direct = (uid) => all.find((g) => g.user_id === uid && g[col] === tid);
   const eff = (uid) => (plan ? planLevelFrom(ug(uid), plan, S.P.folders) : folderLevelFrom(ug(uid), folderId, S.P.folders));
@@ -383,6 +427,7 @@ export async function grantsDialog({ folderId = null, planId = null }) {
   const fail = (e) => UI.toast(tr('שגיאה: ') + (/check constraint|grants_level/i.test(e.message || '') ? tr('חסימה דורשת להריץ את קובץ ה-SQL החדש (update-v2.sql) ב-Supabase') : e.message), { type: 'error', ms: 6000 });
   // מה העובד מקבל בפועל (כולל ירושה)
   function status(uid) {
+    if (frozen(uid)) return FROZEN_TEXT();
     const d = direct(uid), e = eff(uid);
     if (d?.level === 'none') return tr('חסום לעובד');
     if (!e) return tr('העובד לא רואה');
@@ -393,14 +438,14 @@ export async function grantsDialog({ folderId = null, planId = null }) {
       const i = inh(u.id), d = direct(u.id);
       const opts = LEVELS.filter(([v]) => v !== 'none' || i > 0 || d?.level === 'none')
         .map(([v, t]) => h('option', { value: v }, v === '' ? (i > 0 ? tr('לפי התיקייה: {0}', LEVEL_TEXT[lvlName(i)]) : tr('ללא גישה')) : t));
-      const sel = h('select', { 'aria-label': tr('רמת גישה') }, opts);
+      const sel = h('select', { 'aria-label': tr('רמת גישה'), disabled: frozen(u.id) }, opts);
       sel.value = d?.level || '';
       sel.addEventListener('change', async () => {
         sel.disabled = true;
         try { await setGrant(u.id, sel.value); UI.toast(tr('נשמר')); } catch (e) { fail(e); }
         paint();
       });
-      const ck = h('input', { type: 'checkbox', class: 'wa-ck', 'aria-label': tr('בחירה'), checked: selected.has(u.id), onchange: (e) => { e.target.checked ? selected.add(u.id) : selected.delete(u.id); paintBar(); } });
+      const ck = h('input', { type: 'checkbox', class: 'wa-ck', 'aria-label': tr('בחירה'), disabled: frozen(u.id), checked: selected.has(u.id), onchange: (e) => { e.target.checked ? selected.add(u.id) : selected.delete(u.id); paintBar(); } });
       return h('div', { class: 'grant-row' + (selected.has(u.id) ? ' sel' : '') },
         h('div', {}, h('div', { class: 'row' }, ck, h('b', {}, u.display_name || u.email)), h('small', { dir: 'ltr' }, u.email), h('small', {}, status(u.id))), sel);
     }));
@@ -408,10 +453,10 @@ export async function grantsDialog({ folderId = null, planId = null }) {
   }
   function paintBar() {
     const n = selected.size;
-    const allOn = users.length && users.every((u) => selected.has(u.id));
+    const live = users.filter((u) => !frozenUser(u)), allOn = live.length && live.every((u) => selected.has(u.id));
     const sel = h('select', { 'aria-label': tr('רמת גישה לנבחרים') }, [['', tr('הסר הרשאה ישירה (לפי התיקייה / ללא גישה)')], ['none', tr('חסום (ללא גישה)')], ['view', tr('צפייה בלבד')], ['mark', tr('צפייה + סימונים')], ['edit', tr('עריכה מלאה')]].map(([v, t]) => h('option', { value: v }, t)));
     selBar.replaceChildren(
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!allOn, onchange: (e) => { users.forEach((u) => (e.target.checked ? selected.add(u.id) : selected.delete(u.id))); paint(); } }), tr('בחר את כל העובדים')),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!allOn, onchange: (e) => { live.forEach((u) => (e.target.checked ? selected.add(u.id) : selected.delete(u.id))); paint(); } }), tr('בחר את כל העובדים')),
       n ? h('div', { class: 'row wrap' }, h('b', {}, tr('{0} נבחרו', n)), sel,
         h('button', { class: 'btn sm primary', onclick: async () => {
           const ids = [...selected];
@@ -432,8 +477,9 @@ export async function workerAccessDialog(userId = null) {
   const sb = client();
   const body = h('div', { class: 'form wa' });
   const m = UI.openModal({ title: tr('גישה לתוכניות לפי עובד'), body, wide: true, buttons: [{ text: tr('סגור'), value: true }] });
-  const { data: users, error } = await sb.from('profiles').select('*').eq('role', 'worker').order('display_name');
+  const { data: allU, error } = await sb.from('profiles').select('*').eq('role', 'worker').order('display_name');
   if (error) { body.append(h('p', { class: 'msg' }, tr('שגיאה: ') + error.message)); return m.promise; }
+  const users = allU.filter((u) => !u.removed_at);
   if (!users.length) { body.append(h('p', { class: 'msg' }, tr('עוד אין עובדים. צרו עובד דרך "עובדים" בתפריט הצד.'))); return m.promise; }
   let uid = userId && users.some((u) => u.id === userId) ? userId : users[0].id;
   let grants = [];
@@ -446,8 +492,10 @@ export async function workerAccessDialog(userId = null) {
   const selBar = h('div', { class: 'wa-sel hidden' });
   const tree = h('div', { class: 'users' });
   const blockBtn = h('button', { class: 'btn sm danger', onclick: () => blockAll() }, tr('הסר את כל הגישה של העובד'));
+  const backBtn = h('button', { class: 'btn sm primary hidden', onclick: () => unblock() }, tr('החזר את הגישה כמו שהייתה'));
+  const cur = () => users.find((x) => x.id === uid);
   body.append(h('p', { class: 'hint' }, tr('בוחרים עובד ואז קובעים לכל תיקייה או תוכנית אם הוא רואה אותה. הרשאה על תיקייה חלה על כל מה שבתוכה, ואפשר לחסום תוכנית ספציפית בתוכה. אפשר לסמן כמה פריטים ולשנות את כולם בבת אחת. לחיצה על שם תוכנית פותחת אותה לצפייה.')),
-    h('label', {}, tr('עובד')), who, summary, blockBtn, search, selBar, tree);
+    h('label', {}, tr('עובד')), who, summary, blockBtn, backBtn, search, selBar, tree);
 
   const direct = (col, id) => grants.find((g) => g[col] === id);
   const folderLevel = (fid) => folderLevelFrom(grants, fid, S.P.folders);
@@ -520,41 +568,46 @@ export async function workerAccessDialog(userId = null) {
   let busy = false;
   async function working(fn) { // נועל את החלון בזמן השמירה, כדי שלחיצה כפולה או החלפת עובד באמצע לא יתערבבו
     if (busy) return;
-    busy = true; who.disabled = true; selBar.inert = tree.inert = blockBtn.disabled = true; summary.textContent = tr('שומר…');
+    busy = true; who.disabled = true; selBar.inert = tree.inert = blockBtn.disabled = backBtn.disabled = true; summary.textContent = tr('שומר…');
     try { await fn(); }
     catch (e) { UI.toast(tr('שגיאה: ') + (/check constraint|grants_level/i.test(e.message || '') ? tr('חסימה דורשת להריץ את קובץ ה-SQL החדש (update-v2.sql) ב-Supabase') : e.message), { type: 'error', ms: 6000 }); }
-    finally { busy = false; who.disabled = false; selBar.inert = tree.inert = false; paint(); }
+    finally { busy = false; who.disabled = false; tree.inert = backBtn.disabled = false; paint(); }
   }
   const applyBulk = (value) => working(async () => {
     const keys = [...selected];
     await setGrants(keys.map((k) => [k[0] === 'f' ? 'folder_id' : 'plan_id', k.slice(2)]), value);
     UI.toast(tr('עודכנו {0} פריטים', keys.length)); selected.clear();
   });
-  // עובד שעזב: מסירים את כל ההרשאות שלו (וגם את מסך החריגים). בלי הרשאה עובד לא רואה כלום, גם לא תוכניות שיתווספו
+  // עובד שעזב: מקפיאים את כל הגישה שלו (כולל מסך החריגים). ההרשאות עצמן לא נמחקות, ולכן אפשר להחזיר אותן בדיוק כמו שהיו
   async function blockAll() {
     const u = users.find((x) => x.id === uid);
-    if (busy || !(await UI.confirmBox(tr('להסיר את כל הגישה של {0}? הוא לא יראה אף תיקייה או תוכנית, גם לא חדשות. החשבון והסימונים שלו נשארים. כדי להחזיר גישה צריך לקבוע אותה מחדש.', u.display_name || u.email), { title: tr('הסרת כל הגישה'), danger: true, okText: tr('הסר גישה') }))) return;
+    if (busy || !(await UI.confirmBox(tr('להסיר את כל הגישה של {0}? הוא לא יראה אף תיקייה או תוכנית, גם לא חדשות. החשבון והסימונים שלו נשארים, וההרשאות נשמרות: אפשר להחזיר אותן בלחיצה, בדיוק כמו שהיו.', u.display_name || u.email), { title: tr('הסרת כל הגישה'), danger: true, okText: tr('הסר גישה') }))) return;
     await working(async () => {
-      const { error: e } = await sb.from('grants').delete().eq('user_id', u.id);
-      if (e) throw e;
-      if (u.perms?.exc && u.perms.exc !== 'none') { const perms = { ...u.perms, exc: 'none' }; const { error: e2 } = await sb.from('profiles').update({ perms }).eq('id', u.id); if (e2) throw e2; u.perms = perms; }
-      await refetch(u.id); selected.clear();
+      await setWorkerState(u, 'block'); selected.clear();
       UI.toast(tr('כל הגישה של {0} הוסרה', u.display_name || u.email));
     });
   }
+  const unblock = () => working(async () => {
+    const u = cur(); await setWorkerState(u, 'unblock');
+    UI.toast(tr('הגישה של {0} הוחזרה כמו שהייתה', u.display_name || u.email));
+  });
   function paint() {
     const rows = [];
     visibleKeys = [];
     folderRows(null, 0, rows);
     tree.replaceChildren(...(rows.length ? rows : [h('p', { class: 'hint' }, filter ? tr('לא נמצאו תוצאות.') : tr('אין תיקיות או תוכניות.'))]));
     const vis = [...S.P.plans.values()].filter((p) => planLevel(p) > 0).length;
-    summary.textContent = tr('העובד רואה {0} מתוך {1} תוכניות.', vis, S.P.plans.size);
-    { const u = users.find((x) => x.id === uid); blockBtn.disabled = busy || (!grants.length && (u?.perms?.exc || 'none') === 'none'); }
+    const off = frozenUser(cur());
+    summary.textContent = off ? tr('כל הגישה הוסרה ב-{0}, והעובד לא רואה כלום. למטה ההרשאות השמורות: אחרי ההחזרה הוא יראה {1} מתוך {2} תוכניות.', whenText(cur().blocked_at), vis, S.P.plans.size) : tr('העובד רואה {0} מתוך {1} תוכניות.', vis, S.P.plans.size);
+    blockBtn.disabled = busy || (!grants.length && (cur()?.perms?.exc || 'none') === 'none');
+    blockBtn.classList.toggle('hidden', off); backBtn.classList.toggle('hidden', !off);
+    selBar.inert = busy || off;
+    for (const x of tree.querySelectorAll('select, .wa-ck')) x.disabled = off;
     paintSel();
   }
   async function loadUser() {
     tree.replaceChildren(h('p', { class: 'hint' }, tr('טוען…')));
-    selected.clear(); blockBtn.disabled = true;
+    selected.clear(); blockBtn.disabled = true; tree.inert = false;
     const { data, error: e } = await sb.from('grants').select('*').eq('user_id', uid);
     if (e) { tree.replaceChildren(h('p', { class: 'msg' }, tr('שגיאה: ') + e.message)); return; }
     grants = data || [];
@@ -579,14 +632,15 @@ export async function bulkGrantsDialog({ folders = [], plans = [] }) {
     { text: tr('ביטול'), value: false },
     { text: tr('החל'), kind: 'primary', keepOpen: true, onClick: (mm) => apply(mm) },
   ] });
-  const { data: users, error } = await sb.from('profiles').select('*').eq('role', 'worker').order('display_name');
+  const { data: allU, error } = await sb.from('profiles').select('*').eq('role', 'worker').order('display_name');
   if (error) { body.append(h('p', { class: 'msg' }, tr('שגיאה: ') + error.message)); return m.promise; }
+  const users = allU.filter((u) => !u.removed_at);
   if (!users.length) { body.append(h('p', { class: 'msg' }, tr('עוד אין עובדים.'))); return m.promise; }
   const sels = new Map();
   for (const u of users) {
     const sel = h('select', { 'aria-label': tr('רמת גישה') }, [['keep', tr('ללא שינוי')], ['', tr('הסר הרשאה ישירה')], ['none', tr('חסום (ללא גישה)')], ['view', tr('צפייה בלבד')], ['mark', tr('צפייה + סימונים')], ['edit', tr('עריכה מלאה')]].map(([v, t]) => h('option', { value: v }, t)));
-    sel.value = 'keep'; sels.set(u.id, sel);
-    body.append(h('div', { class: 'grant-row' }, h('div', {}, h('b', {}, u.display_name || u.email), h('small', { dir: 'ltr' }, u.email)), sel));
+    sel.value = 'keep'; sel.disabled = frozenUser(u); sels.set(u.id, sel);
+    body.append(h('div', { class: 'grant-row' }, h('div', {}, h('b', {}, u.display_name || u.email), h('small', { dir: 'ltr' }, u.email), frozenUser(u) ? h('small', {}, FROZEN_TEXT()) : null), sel));
   }
   async function apply(mm) {
     const changes = [...sels].filter(([, s]) => s.value !== 'keep').map(([id, s]) => [id, s.value]);

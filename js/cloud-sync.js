@@ -5,7 +5,7 @@ import * as db from './db.js';
 import * as PC from './pagecache.js';
 import * as S from './store.js';
 import * as UI from './ui.js';
-import { cloud, client, isCloud, isAdmin, levelOfFolder, levelOfPlan, callFn, authHeaders, fnUrl, loadGrants } from './cloud.js';
+import { cloud, client, isCloud, isAdmin, levelOfFolder, levelOfPlan, callFn, authHeaders, fnUrl, loadGrants, fetchProfile, isFrozen } from './cloud.js';
 import * as diag from './diag.js';
 import { createItemSync } from './item-sync.js';
 import * as OVR from './overrides.js';
@@ -166,7 +166,7 @@ async function remoteWrite(table, rec, row, markDone) {
 }
 
 async function pushAll() {
-  if (!ready()) { emitStatus(); return; }
+  if (!ready() || isFrozen()) { emitStatus(); return; } // הגישה הוסרה: מה שלא נשלח נשמר במכשיר ויישלח אם תוחזר
   if (st.pushing) { st.again = true; return; }
   st.pushing = true; st.err = ''; emitStatus();
   try {
@@ -385,7 +385,8 @@ async function fetchChanged(table, full, localOf) {
 // טביעת אצבע של מה שמותר לי לראות (תפקיד, הרשאות ושיתופים). אם השתנתה מאז הסריקה המלאה האחרונה – צריך סריקה מלאה
 async function accessSig() {
   if (isAdmin()) return 'admin';
-  await loadGrants(); await items.loadShares();
+  await loadGrants(); if (isFrozen()) return null;
+  await items.loadShares();
   const g = (cloud.grants || []).map((x) => [x.folder_id, x.plan_id, x.level].join(':')).sort();
   return JSON.stringify([cloud.user?.id, g, [...items.shares.items].map(String).sort(), items.shares.authors.map((a) => [a.author_id, a.plan_id, a.folder_id, a.level].join(':')).sort()]);
 }
@@ -398,10 +399,13 @@ async function pullAll() {
   st.pulling = true; emitStatus();
   let full = st.fullNext; const check = full || st.check; st.fullNext = false; st.check = false;
   let stage = 'fetch', sig = null;
+  const frozenStop = () => { st.err = ''; st.last = Date.now(); };
   try {
     stage = 'grants';
+    if (!check && isFrozen()) return frozenStop();
     if (check) {
       sig = await accessSig();
+      if (isFrozen()) return frozenStop(); // לא מושכים ולא מוחקים: בהחזרת הגישה הקבצים כבר במכשיר ולא יורדים שוב
       const lf = await db.get('meta', 'lastFull');
       if (!lf || lf.sig !== sig || Math.abs(Date.now() - lf.at) > FULL_EVERY()) full = true;
     }
@@ -446,6 +450,7 @@ async function pullAll() {
     // התאמה מלאה: מה שכבר לא נראה לי בענן (נמחק או שההרשאה הוסרה) נמחק מהמכשיר
     stage = 'reconcile';
     if (full) {
+      if (cP.length && !Pl.ids.size) { await fetchProfile(); if (isFrozen()) return frozenStop(); } // הכול נעלם: אולי הגישה הוסרה ברגע זה
       for (const id of cF) if (!F.ids.has(id) && S.R.folders.has(id) && !S.R.folders.get(id)._d && !purge.folderIds.includes(id)) purge.folderIds.push(id);
       for (const id of cP) if (!Pl.ids.has(id) && S.R.plans.has(id) && !S.R.plans.get(id)._d && !purge.planIds.includes(id)) purge.planIds.push(id);
       for (const id of cV) if (!V.ids.has(id) && S.P.versions.has(id) && !S.P.versions.get(id)._d && !purge.versionIds.includes(id)) purge.versionIds.push(id);

@@ -4,7 +4,7 @@ import { dn } from './names.js';
 import * as S from './store.js';
 import * as UI from './ui.js';
 import * as OVR from './overrides.js';
-import { client, cloud, folderLevelFrom, planLevelFrom } from './cloud.js';
+import { client, cloud, frozenUser, folderLevelFrom, planLevelFrom } from './cloud.js';
 import { h, icon } from './util.js';
 
 // ---------- מוסתרים אצלי ----------
@@ -36,7 +36,7 @@ export async function enterViewAs(user) {
   const sb = client();
   const [g, rows] = await Promise.all([sb.from('grants').select('*').eq('user_id', user.id), OVR.fetchOf(sb, user.id)]);
   if (g.error) throw g.error;
-  S.setViewAs({ userId: user.id, name: user.display_name || user.email, rows, allow: computeAllow(g.data || [], S.R.folders, S.R.plans) });
+  S.setViewAs({ userId: user.id, name: user.display_name || user.email, rows, allow: computeAllow(frozenUser(user) ? [] : g.data || [], S.R.folders, S.R.plans) });
   location.hash = '#/f/';
 }
 export function exitViewAs() { S.setViewAs(null); }
@@ -46,7 +46,7 @@ export async function viewAsDialog() {
   const m = UI.openModal({ title: tr('צפייה כעובד'), body: h('div', { class: 'stack' }, h('p', { class: 'hint' }, tr('תראה בדיוק מה העובד רואה: רק התוכניות שהרשית לו, עם השמות שנתן והסתרות שעשה, ועם הסימונים. כל הרשאות המנהל שלך נשארות.')), list), buttons: [{ text: tr('סגור'), value: true }] });
   const { data, error } = await client().from('profiles').select('*').order('created_at');
   if (error) { list.replaceChildren(h('p', { class: 'msg' }, tr('שגיאה: ') + error.message)); return m.promise; }
-  const workers = data.filter((u) => u.role !== 'admin' && u.id !== cloud.user.id);
+  const workers = data.filter((u) => u.role !== 'admin' && !u.removed_at && u.id !== cloud.user.id);
   list.replaceChildren(...(workers.length ? workers.map((u) => h('button', { class: 'result', onclick: async () => {
     try { await enterViewAs(u); m.close(true); } catch (e) { UI.toast(tr('הטעינה נכשלה: ') + e.message, { type: 'error' }); }
   } }, icon('users', 20), h('span', { class: 'col' }, h('b', {}, u.display_name || u.email), h('small', { dir: 'ltr' }, u.email)))) : [h('p', { class: 'hint' }, tr('אין עובדים.'))]));

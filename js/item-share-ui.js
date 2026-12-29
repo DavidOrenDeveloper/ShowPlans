@@ -32,7 +32,7 @@ const rpc = async (fn, args) => { const { data, error } = await client().rpc(fn,
 // v = ה-Viewer הפעיל. מחזיר אחרי סגירה.
 export async function shareDialog(v, { preset } = {}) {
   if (!navigator.onLine) { await UI.alertBox(tr('שיתוף דורש חיבור לאינטרנט.'), { title: tr('אין חיבור') }); return; }
-  const ppl = (await getPeople(true)).filter((p) => p.id !== myId() && p.role !== 'admin');
+  const ppl = (await getPeople(true)).filter((p) => p.id !== myId() && !['admin', 'blocked', 'removed'].includes(p.role)); // מי שגישתו הוסרה: ההרשאות שלו שמורות ולא משתנות
   if (!ppl.length) { await UI.alertBox(tr('אין עובדים לשיתוף. צרו עובדים דרך "עובדים" בתפריט הצד.'), { title: tr('אין עובדים') }); return; }
 
   const me = myId();

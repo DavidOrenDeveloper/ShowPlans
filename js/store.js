@@ -29,6 +29,7 @@ export const hooks = {
   guard() {},                                  // guard(kind, ids) זורק שגיאה אם אין הרשאה
   now: () => Date.now(),                       // שעון מתוקן לפי השרת (מצב ענן)
   owner: () => null,                           // מזהה המשתמש הנוכחי (מצב ענן)
+  frozen: () => false,                         // הגישה הוסרה על ידי המנהל: לא מציגים כלום, אבל לא מוחקים מהמכשיר
   personal: () => false,                       // האם כל שינוי מבנה הוא אישי (עובד במצב ענן)
   isLocal: () => true,                         // האם קובץ הגרסה שמור במכשיר (מצב ענן)
   itemChange() {}, itemDeleted() {},           // סימונים/מדידות/כיולים/קישורים: שינוי / מחיקה לסנכרון
@@ -39,6 +40,7 @@ const subs = new Set();
 export function subscribe(fn) { subs.add(fn); return () => subs.delete(fn); }
 
 function rebuild() {
+  if (hooks.frozen()) { P.folders = new Map(); P.plans = new Map(); return; }
   const rows = viewAs ? viewAs.rows : (hooks.personal() ? OVR.activeRows() : null);
   if (!rows) { P.folders = R.folders; P.plans = R.plans; return; }
   const o = applyOverlay(R.folders, R.plans, rows, { keepHidden: !!viewAs, allow: viewAs ? viewAs.allow : null });
@@ -46,6 +48,7 @@ function rebuild() {
 }
 export const getViewAs = () => viewAs;
 export function setViewAs(v) { viewAs = v; emit(); }
+export const refresh = () => emit();
 export const realFolder = (id) => { let f = id ? P.folders.get(id) : null, g = 0; while (f && f.personal && g++ < 200) f = f.parentId ? P.folders.get(f.parentId) : null; return f ? f.id : null; };
 export const isPersonalFolder = (id) => !!(id && P.folders.get(id)?.personal);
 // פריטים שהמשתמש הסתיר מעצמו: [{ type:'folder'|'plan', id, name }]

@@ -34,7 +34,8 @@ $$;
 create or replace function public.item_can_edit(p_item text, p_plan text, p_kind text, p_owner uuid) returns boolean
 language sql stable security definer set search_path = public as $$
   select public.is_admin() or case
-    when p_kind in ('calibrations','links') then public.plan_level(p_plan) >= 3
+    when p_kind = 'links' then public.plan_level(p_plan) >= 3
+    when p_kind = 'calibrations' then p_owner = auth.uid() and public.plan_level(p_plan) >= 2
     else public.plan_level(p_plan) >= 1 and (
       (p_owner = auth.uid() and public.plan_level(p_plan) >= 2)
       or public.item_share_level(p_item, p_plan, p_owner) >= 2

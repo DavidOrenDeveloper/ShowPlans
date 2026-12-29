@@ -29,6 +29,9 @@ const BOOT_MS = 2500;
 const netErr = (e) => !!e && (e.name === 'AuthRetryableFetchError' || e.status === 0 || /fetch|network|timeout|offline|load failed/i.test(String(e.message || e)));
 export const configured = () => !!(CLOUD.url && CLOUD.key);
 export const isAdmin = () => cloud.mode === 'cloud' && cloud.profile?.role === 'admin';
+// עובד שהמנהל הסיר לו את כל הגישה או מחק אותו (עם אפשרות החזרה). ההרשאות והקבצים נשארים שמורים, ורק לא מוצגים
+export const frozenUser = (u) => !!u && !!(u.removed_at || (u.blocked_at && u.role !== 'admin'));
+export const isFrozen = () => cloud.mode === 'cloud' && frozenUser(cloud.profile);
 export const isCloud = () => cloud.mode === 'cloud';
 
 export function client() {
@@ -97,10 +100,15 @@ export async function setNewPassword(pw) {
   if (error) throw new Error(/same|different/i.test(error.message) ? tr('הסיסמה החדשה זהה לקודמת') : error.message);
 }
 
-async function fetchProfile() {
+function setProfile(p) {
+  const was = isFrozen();
+  cloud.profile = p; ls.set('profile', JSON.stringify(p));
+  if (isFrozen() !== was) cloud.onFrozen?.();
+}
+export async function fetchProfile() {
   const { data, error } = await client().from('profiles').select('*').eq('id', cloud.user.id).maybeSingle();
   if (error) throw error;
-  if (data) { cloud.profile = data; ls.set('profile', JSON.stringify(data)); }
+  if (data) setProfile(data);
 }
 // quick (בפתיחה): אם יש פרופיל והרשאות שמורים במכשיר – משתמשים בהם מיד ומרעננים מהשרת ברקע
 export async function loadProfile({ quick = false } = {}) {
@@ -121,9 +129,12 @@ export async function loadProfile({ quick = false } = {}) {
 export async function loadGrants() {
   if (isAdmin()) { cloud.grants = []; return; }
   try {
-    const { data, error } = await client().from('grants').select('*').eq('user_id', cloud.user.id);
+    // הפרופיל וההרשאות בבקשה אחת, כדי לדעת גם אם הגישה הוסרה או הוחזרה
+    const { data, error } = await client().from('profiles').select('*,grants(*)').eq('id', cloud.user.id).maybeSingle();
     if (error) throw error;
-    cloud.grants = data || [];
+    const { grants, ...prof } = data || {};
+    cloud.grants = grants || [];
+    if (prof.id) setProfile(prof);
     ls.set('grants', JSON.stringify(cloud.grants));
   } catch {
     try { cloud.grants = JSON.parse(ls.get('grants') || '[]'); } catch { cloud.grants = []; }
@@ -132,7 +143,7 @@ export async function loadGrants() {
 
 export async function signIn(email, password) {
   const { data, error } = await client().auth.signInWithPassword({ email: email.trim(), password });
-  if (error) throw new Error(error.message === 'Invalid login credentials' ? tr('אימייל או סיסמה שגויים') : error.message);
+  if (error) throw new Error(error.message === 'Invalid login credentials' ? tr('אימייל או סיסמה שגויים') : /banned/i.test(error.message) ? tr('החשבון הזה לא פעיל. פנו למנהל.') : error.message);
   cloud.user = { id: data.user.id, email: data.user.email };
   ls.set('uid', cloud.user.id); ls.set('email', cloud.user.email); ls.set('mode', 'cloud');
   cloud.mode = 'cloud'; cloud.needLogin = false;

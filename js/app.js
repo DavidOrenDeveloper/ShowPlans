@@ -11,8 +11,8 @@ import { mountBrowser, show, installApp } from './browser.js';
 import { settingsDialog } from './settings.js';
 import { openViewer, closeViewer } from './viewer.js';
 import { h } from './util.js';
-import { initCloud, cloud, dbNameFor, isCloud, isAdmin } from './cloud.js';
-import { loginScreen, newPasswordScreen, maybeImportLocal } from './cloud-ui.js';
+import { initCloud, cloud, dbNameFor, isCloud, isAdmin, isFrozen } from './cloud.js';
+import { loginScreen, newPasswordScreen, maybeImportLocal, frozenScreen } from './cloud-ui.js';
 import { startSync } from './cloud-sync.js';
 import { ensureConsent } from './privacy.js';
 import { IOS } from './layer.js';
@@ -80,6 +80,7 @@ async function main() {
     if (cloud.mode === 'cloud' && cloud.user && !(await ensureConsent())) return;
     db.useDb(dbNameFor());
     S.hooks.personal = () => isCloud() && !isAdmin();
+    S.hooks.frozen = isFrozen;
   } catch (e) { console.error('cloud init', e); }
   try {
     await S.init();
@@ -94,6 +95,9 @@ async function main() {
   document.body.append(viewerRoot);
   window.addEventListener('hashchange', () => { window.__navCount++; route(); });
   document.getElementById('boot')?.remove();
+  const onFrozen = () => { if (isFrozen()) location.hash = '#/f/'; S.refresh(); frozenScreen(isFrozen()); };
+  if (isFrozen()) { history.replaceState(null, '', '#/f/'); frozenScreen(true); }
+  cloud.onFrozen = onFrozen;
   await route();
   try { // אחרי החלפת שפה (טעינה מחדש) חוזרים לחלון ההגדרות שהיה פתוח
     if (sessionStorage.getItem('plans.reopen') === 'settings') { sessionStorage.removeItem('plans.reopen'); settingsDialog({ installApp }); }
@@ -114,7 +118,7 @@ async function main() {
     document.addEventListener('visibilitychange', () => mark(document.visibilityState === 'hidden' ? '1' : '0'));
   } catch { /* ignore */ }
   db.requestPersist();
-  if (isCloud()) { try { await startSync(); await maybeImportLocal(); } catch (e) { console.warn('sync start', e); } }
+  if (isCloud()) { try { await startSync(); if (!isFrozen()) await maybeImportLocal(); } catch (e) { console.warn('sync start', e); } }
 }
 
 // אייפון מתעלם מ-maximum-scale=1: צביטה על סרגל הכלים/שוליים הגדילה את כל הדף (כולל קנבסי התוכנית) בזום של ספארי עצמו –

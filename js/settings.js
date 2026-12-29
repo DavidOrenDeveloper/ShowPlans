@@ -29,7 +29,7 @@ export async function settingsDialog({ installApp }) {
       const va = S.getViewAs();
       const { data, error } = await client().from('profiles').select('*').order('display_name');
       if (error) { box.replaceChildren(h('b', {}, tr('כניסה כעובד')), h('small', { class: 'set-bad' }, tr('שגיאה: ') + error.message)); return; }
-      const ws = data.filter((u) => u.role !== 'admin');
+      const ws = data.filter((u) => u.role !== 'admin' && !u.removed_at);
       box.replaceChildren(
         h('b', {}, tr('כניסה כעובד')),
         va ? h('div', { class: 'row' }, h('span', { class: 'set-warn' }, tr('כרגע צופה כעובד: {0}', va.name)), h('button', { class: 'btn sm primary', onclick: () => { exitViewAs(); m.close(true); } }, tr('חזרה לחשבון שלי'))) : h('small', { class: 'hint-inline' }, tr('כרגע בחשבון שלך. בחר עובד כדי לראות את התוכניות, השמות והסימונים שלו.')),
