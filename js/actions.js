@@ -1,5 +1,7 @@
 // פעולות משותפות למסך הקבצים ול-Viewer
 import { canEditPlan } from './cloud-sync.js';
+import { isCloud } from './cloud.js';
+import * as H from './filehistory.js';
 import { importWithDedupe } from './dedupe.js';
 import { t as tr } from './i18n.js';
 import { dn } from './names.js';
@@ -87,6 +89,106 @@ export async function openWithDialog(plan, versionId) {
   await UI.modal({ title: tr('פתח באמצעות'), body, buttons: [{ text: tr('סגור'), value: true }] });
 }
 
+// ---------- פעולות על קבצים ותיקיות עם ביטול והחזרה ----------
+const nameOf = (id) => dn((S.P.plans.get(id) || S.P.folders.get(id))?.name || '');
+const labelOf = (ids) => (ids.length === 1 ? nameOf(ids[0]) : tr('{0} פריטים', ids.length));
+const parentOf = (id) => { const p = S.P.plans.get(id); return (p ? p.folderId : S.P.folders.get(id)?.parentId) || null; };
+
+export async function moveTo(sel, dest) {
+  const to = dest || null, ids = [...sel.folders, ...sel.plans], from = new Map(ids.map((id) => [id, parentOf(id)]));
+  await S.moveItems(sel, to);
+  const moved = ids.filter((id) => from.get(id) !== to); if (!moved.length) return;
+  // מזיז רק פריטים שעדיין נמצאים איפה שהפעולה השאירה אותם
+  const shift = async (cur, next) => {
+    const groups = new Map();
+    for (const id of moved) {
+      const isP = S.P.plans.has(id), n = next(id);
+      if ((!isP && !S.P.folders.has(id)) || parentOf(id) !== cur(id) || (n && !S.P.folders.has(n))) continue;
+      if (!groups.has(n)) groups.set(n, { folders: [], plans: [] });
+      groups.get(n)[isP ? 'plans' : 'folders'].push(id);
+    }
+    for (const [n, g] of groups) await S.moveItems(g, n);
+    return groups.size > 0;
+  };
+  H.record(tr('העברה של {0}', labelOf(moved)), () => shift(() => to, (id) => from.get(id)), () => shift((id) => from.get(id), () => to));
+}
+
+// list: [[id, שם חדש]]
+export async function renameMany(list) {
+  const get = (id) => S.P.plans.get(id) || S.P.folders.get(id);
+  const set = (id, n) => (S.P.plans.has(id) ? S.renamePlan(id, n) : S.renameFolder(id, n));
+  const ch = list.map(([id, n]) => [id, get(id)?.name, String(n).trim()]).filter(([, a, b]) => a !== undefined && b && a !== b);
+  if (!ch.length) return;
+  for (const [id, , b] of ch) await set(id, b);
+  const swap = async (i, j) => { let n = 0; for (const c of ch) if (get(c[0])?.name === c[i]) { await set(c[0], c[j]); n++; } return n > 0; };
+  H.record(ch.length === 1 ? tr('שינוי שם ל"{0}"', ch[0][2]) : tr('שינוי שם של {0} פריטים', ch.length), () => swap(2, 1), () => swap(1, 2));
+}
+
+// העתקת תוכניות ותיקיות שלמות (רק הגרסה הנוכחית של כל תוכנית). dest לא הועבר = שכפול באותה תיקייה. מחזיר כמה תוכניות הועתקו, או null אם בוטל
+export async function copyTo(sel, dest) {
+  const inside = (id) => { let f = parentOf(id); while (f) { if (sel.folders.includes(f)) return true; f = parentOf(f); } return false; };
+  const folders = sel.folders.filter((id) => S.P.folders.has(id) && !inside(id)), plans = sel.plans.filter((id) => S.P.plans.has(id) && !inside(id));
+  if (!folders.length && !plans.length) return null;
+  if (folders.some((id) => dest === id || (dest && S.isDescendant(dest, id)))) throw new Error(tr('אי אפשר להעתיק תיקייה לתוך עצמה'));
+  const all = [...plans, ...folders.flatMap((id) => S.descend(id).plans)];
+  if (folders.length && all.length) { // תיקייה שלמה מכפילה את כל הקבצים שבה: מציגים מראש כמה מקום זה יתפוס
+    const size = fmtSize(all.reduce((a, id) => a + (S.curVer(S.P.plans.get(id))?.size || 0), 0));
+    if (!(await UI.confirmBox(isCloud() ? tr('מספר התוכניות שיועתקו: {0}. ייתפסו עוד {1} בדרייב. גרסאות קודמות לא מועתקות. להמשיך?', all.length, size) : tr('מספר התוכניות שיועתקו: {0}. ייתפסו עוד {1} במכשיר. גרסאות קודמות לא מועתקות. להמשיך?', all.length, size), { title: tr('העתקת תיקייה'), okText: tr('העתק') }))) return null;
+  }
+  const label = tr('העתקה של {0}', labelOf([...folders, ...plans]));
+  let made;
+  const run = async () => {
+    made = { folders: [], plans: [], all: new Set() };
+    // צילום המבנה לפני שמתחילים ליצור
+    const snap = (id) => ({ name: S.P.folders.get(id).name, plans: S.plansIn(id).map((p) => p.id), kids: S.childFolders(id).map((f) => snap(f.id)) });
+    const trees = folders.filter((id) => S.P.folders.has(id)).map(snap), top = plans.filter((id) => S.P.plans.has(id));
+    const pb = all.length > 1 ? UI.progressBox(tr('מעתיק…')) : null;
+    let n = 0, ok = 0; const bad = [];
+    const one = async (id, to) => {
+      pb?.set(tr('מעתיק {0}/{1} – {2}', ++n, all.length, nameOf(id)), n / (all.length + 1));
+      try { const p = await S.duplicatePlan(id, to); if (p) { ok++; made.all.add(p.id); return p.id; } } catch (e) { bad.push(e); }
+      return null;
+    };
+    const tree = async (t, to, first) => {
+      let name = t.name;
+      if (first) { const taken = new Set(S.childFolders(to).map((f) => f.name)); while (taken.has(name)) name += tr(' (עותק)'); }
+      const f = await S.createFolder(to, name); made.all.add(f.id);
+      if (first) made.folders.push(f.id);
+      for (const id of t.plans) await one(id, f.id);
+      for (const k of t.kids) await tree(k, f.id, false);
+    };
+    try {
+      for (const id of top) { const x = await one(id, dest); if (x) made.plans.push(x); }
+      for (const t of trees) await tree(t, dest || null, true);
+    } finally { pb?.close(); }
+    if (bad.length && !made.all.size) throw bad[0];
+    if (bad.length) UI.alertBox(tr('{0} תוכניות לא הועתקו:', bad.length) + '\n' + bad[0].message);
+    return made.all.size ? ok : false;
+  };
+  const res = await run();
+  if (res === false) return null;
+  H.record(label, async () => {
+    const live = { folders: made.folders.filter((id) => S.P.folders.has(id)), plans: made.plans.filter((id) => S.P.plans.has(id)) };
+    if (!live.folders.length && !live.plans.length) return false;
+    if (await copyChanged(live, made.all) && !(await UI.confirmBox(tr('מאז ההעתקה נוספו או השתנו דברים בעותק (קבצים, גרסאות או סימונים). ביטול ההעתקה ימחק גם אותם. להמשיך?'), { title: tr('ביטול העתקה'), okText: tr('מחק בכל זאת'), danger: true }))) return null;
+    await S.deleteItems(live); return true;
+  }, async () => {
+    if (S.hooks.personal() && !made.folders.length) { await S.unhide(made.plans); return true; } // אצל עובד הביטול רק מסתיר את העותק
+    return (await run()) !== false;
+  });
+  return res;
+}
+async function copyChanged(live, ids) {
+  const plans = [...live.plans];
+  for (const id of live.folders) { const d = S.descend(id); if (d.folders.some((x) => !ids.has(x))) return true; plans.push(...d.plans); }
+  for (const id of plans) {
+    const p = S.P.plans.get(id), vs = S.versionsOf(id);
+    if (!ids.has(id) || vs.length !== 1) return true;
+    for (const s of S.ITEM_STORES) if ((await db.byIndex(s, 'versionId', vs[0].id)).some((it) => it.updatedAt !== p.createdAt)) return true;
+  }
+  return false;
+}
+
 // ---------- תיקיות ותוכניות ----------
 export async function newFolderDialog(parentId) {
   const v = await UI.promptBox({
@@ -96,19 +198,25 @@ export async function newFolderDialog(parentId) {
   if (!v) return [];
   const names = v.split('\n').map((s) => s.trim()).filter(Boolean);
   const out = [];
-  for (const n of names) out.push(await S.createFolder(parentId, n));
+  const make = async () => { out.length = 0; for (const n of names) out.push(await S.createFolder(parentId, n)); return true; };
+  await make();
+  H.record(names.length === 1 ? tr('יצירת התיקייה "{0}"', names[0]) : tr('יצירת {0} תיקיות', names.length), async () => {
+    const ids = out.map((f) => f.id).filter((id) => S.P.folders.has(id) && !S.childFolders(id).length && !S.plansIn(id).length); // תיקייה שכבר יש בה תוכן לא נמחקת
+    if (ids.length) await S.deleteItems({ folders: ids });
+    return ids.length > 0;
+  }, async () => (parentId && !S.P.folders.has(parentId) ? false : make()));
   return out;
 }
 
 export async function renameFolderDialog(id) {
   const f = S.P.folders.get(id); if (!f) return;
   const v = await UI.promptBox({ title: tr('שינוי שם תיקייה'), label: S.hooks.personal() ? tr('השם יוצג רק לך, אצל אחרים לא ישתנה') : undefined, value: f.name, okText: tr('שמור') });
-  if (v) await S.renameFolder(id, v);
+  if (v) await renameMany([[id, v]]);
 }
 export async function renamePlanDialog(id) {
   const p = S.P.plans.get(id); if (!p) return;
   const v = await UI.promptBox({ title: tr('שינוי שם תוכנית'), label: S.hooks.personal() ? tr('השם יוצג רק לך, אצל אחרים לא ישתנה') : tr('השם שמוצג באפליקציה (לא משנה את שם הקובץ המקורי)'), value: p.name, okText: tr('שמור') });
-  if (v) await S.renamePlan(id, v);
+  if (v) await renameMany([[id, v]]);
 }
 
 // תוכנית שהיא עותק: שאר הגרסאות שנשארו במקור. נפתחות משם, בלי להעתיק את הקבצים
@@ -153,7 +261,7 @@ export async function moveDialog(sel, startId) {
   for (const fid of sel.folders) { exclude.add(fid); S.descend(fid).folders.forEach((x) => exclude.add(x)); }
   const r = await UI.folderPicker({ title: tr('העבר לתיקייה'), exclude, startId, okText: tr('העבר לכאן') });
   if (!r) return false;
-  try { await S.moveItems(sel, r.id); UI.toast(tr('הועבר')); return true; } catch (e) { UI.toast(e.message, { type: 'error' }); return false; }
+  try { await moveTo(sel, r.id); UI.toast(tr('הועבר')); return true; } catch (e) { UI.toast(e.message, { type: 'error' }); return false; }
 }
 
 export function countText(sel) {
@@ -169,7 +277,9 @@ export async function deleteDialog(sel) {
     const n = sel.folders.length + sel.plans.length;
     const ok = await UI.confirmBox(tr('להסתיר {0} ממך? זה לא ימחק אותם ולא ישפיע על אחרים. אפשר להחזיר דרך "מוסתרים אצלי" בתפריט.', n === 1 ? tr('את הפריט') : n + tr(' פריטים')), { title: tr('הסתרה'), okText: tr('הסתר') });
     if (!ok) return false;
+    const ids = [...sel.folders, ...sel.plans], label = tr('הסתרה של {0}', labelOf(ids)), pers = sel.folders.some((id) => S.isPersonalFolder(id));
     await S.deleteItems(sel);
+    if (pers) H.blockByDelete(); else H.record(label, async () => { await S.unhide(ids); return true; }, async () => { await S.deleteItems(sel); return true; });
     UI.toast(tr('הוסתר. להחזרה: תפריט ⋮ ← מוסתרים אצלי'));
     return true;
   }
@@ -204,7 +314,7 @@ export async function deleteDialog(sel) {
     });
   } else ok = await UI.confirmBox(msg + tr('\nהפעולה אינה הפיכה. מומלץ לגבות לפני מחיקה גדולה.'), { title: tr('אישור מחיקה'), okText: tr('מחק'), danger: true });
   if (!ok) return false;
-  await S.deleteItems(sel);
+  await S.deleteItems(sel); H.blockByDelete();
   UI.toast(tr('נמחק'));
   return true;
 }

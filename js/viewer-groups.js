@@ -240,8 +240,8 @@ export function installGroups(V) {
         const cb = h('input', { type: 'checkbox', checked: on, 'aria-label': tr('הצג את {0}', label(g)), onchange: () => this.grpSetVisible(g, cb.checked) });
         const meta = c.all ? (c.page !== c.all ? tr('{0} · {1} בעמוד הזה', c.all, c.page) : c.all === 1 ? tr('סימון אחד') : tr('{0} סימונים', c.all)) : tr('ריקה');
         const open = this.gxOpen.has(g);
-        const row = h('div', { class: 'grp-row' + (on ? '' : ' off') + (g === act ? ' act' : '') + (g ? '' : ' none') + (open ? ' open' : '') },
-          h('button', { class: 'icon-btn sm grp-exp', 'aria-expanded': open ? 'true' : 'false', 'aria-label': tr('רשימת הסימונים בקבוצה'), title: tr('רשימת הסימונים בקבוצה'), disabled: !c.all, onclick: () => { if (open) this.gxOpen.delete(g); else this.gxOpen.add(g); this.grpSync(true); } }, icon(open ? 'chevD' : (document.dir === 'rtl' ? 'chevL' : 'chevR'), 16)),
+        const row = h('div', { class: 'grp-row' + (on ? '' : ' off') + (g === act ? ' act' : '') + (g ? '' : ' none') + (open ? ' open' : ''), 'data-g': g || '' },
+          h('button', { class: 'icon-btn sm grp-exp', 'aria-expanded': open ? 'true' : 'false', 'aria-label': tr('רשימת הסימונים בקבוצה'), title: tr('רשימת הסימונים בקבוצה'), disabled: !c.all, onclick: () => this.gxToggle(g) }, icon(open ? 'chevD' : (document.dir === 'rtl' ? 'chevL' : 'chevR'), 16)),
           h('label', { class: 'grp-vis' }, cb),
           h('button', { class: 'grp-name', title: on ? tr('לחצו להסתרה') : tr('לחצו להצגה'), onclick: () => this.grpSetVisible(g, !on) },
             h('b', {}, label(g)), h('small', {}, meta)),
@@ -256,6 +256,15 @@ export function installGroups(V) {
       if (this.grpNames().length === 1) foot.unshift(h('p', { class: 'hint' }, tr('עדיין אין קבוצות. צרו קבוצה (למשל "לוחות חשמל"), סמנו, ואחר כך צרו קבוצה נוספת ("שקעים"). כך כל סוג סימון על אותה תוכנית יוצג או יוסתר בנפרד.')));
       this.grpFoot.replaceChildren(...foot);
     },
+    // פתיחה/סגירה של קבוצה. הכותרת צפה למעלה בזמן הגלילה, ובסגירה היא נשארת באותו מקום על המסך
+    gxToggle(g) {
+      const row = () => [...this.grpBox.querySelectorAll('.grp-row')].find((n) => n.dataset.g === (g || ''));
+      const top = row()?.getBoundingClientRect().top;
+      if (!this.gxOpen.delete(g)) this.gxOpen.add(g);
+      this.grpSync(true);
+      const n = row();
+      if (n && top != null) this.grpBox.scrollTop += n.getBoundingClientRect().top - top;
+    },
     // ---------- רשימת הסימונים בתוך קבוצה (נפתחת בחץ) ----------
     // מספור לפי סדר היצירה בתוך הקבוצה; שם = תווית (title) אם יש, ותמיד גם סוג הסימון
     gxMembers(g) {
@@ -266,7 +275,7 @@ export function installGroups(V) {
       const sel = list.filter((it) => this.gxSel.has(it.id)), allOn = sel.length === list.length;
       const allCb = h('input', { type: 'checkbox', checked: allOn, 'aria-label': tr('בחר הכל'), onchange: () => { for (const id of ids) { if (allCb.checked) this.gxSel.add(id); else this.gxSel.delete(id); } this.grpSync(true); } });
       allCb.indeterminate = sel.length > 0 && !allOn;
-      const bar = h('div', { class: 'gx-bar' }, h('label', { class: 'chip-check' }, allCb, tr('בחר הכל ({0})', list.length)),
+      const bar = h('div', { class: 'gx-bar' + (sel.length ? ' on' : '') }, h('label', { class: 'chip-check' }, allCb, tr('בחר הכל ({0})', list.length)),
         ...(sel.length ? [
           h('button', { class: 'btn sm', onclick: () => this.gxRename(sel) }, icon('edit', 16), tr('שם…')),
           h('button', { class: 'btn sm', onclick: () => this.gxMove(sel, g) }, icon('move', 16), tr('העבר…')),

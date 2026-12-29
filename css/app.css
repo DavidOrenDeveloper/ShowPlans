@@ -946,6 +946,8 @@ body.sync-bar-on .fab { bottom: calc(16px + var(--safe-b)); }
 .grp-exp { flex: none; color: var(--muted); }
 .grp-exp:disabled { opacity: .3; }
 .grp-row.open { border-color: var(--amber-d); }
+.grp-wrap > .grp-row { position: sticky; top: 0; z-index: 2; }
+.gx-bar.on { position: sticky; top: 56px; z-index: 1; background: #fff; }
 .gx-list { display: flex; flex-direction: column; gap: 4px; padding-inline-start: 18px; }
 .gx-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 2px 0 4px; }
 .gx-row .ml-t small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

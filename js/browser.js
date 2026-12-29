@@ -17,6 +17,7 @@ import { canExc, exceptionsScreen } from './exceptions.js';
 import * as UI from './ui.js';
 import * as FC from './foldercolors.js';
 import * as A from './actions.js';
+import * as H from './filehistory.js';
 import * as B from './backup.js';
 import * as db from './db.js';
 import { h, icon, fmtSize, fmtDate, debounce, natural, expandOnEllipsis } from './util.js';
@@ -191,6 +192,8 @@ function addMenu(anchor) {
 
 function mainMenu(anchor) {
   UI.menu(anchor, [
+    ...(H.undoLabel() ? [{ label: tr('ביטול: {0}', H.undoLabel()), icon: 'undo', onClick: () => H.undo() }] : []),
+    ...(H.redoLabel() ? [{ label: tr('ביצוע חוזר: {0}', H.redoLabel()), icon: 'redo', onClick: () => H.redo() }] : []),
     ...(canExc() ? [{ label: tr('חריגים (כל התוכניות)'), icon: 'flag', onClick: () => exceptionsScreen() }] : []),
     { label: tr('מיון וסדר…'), icon: 'sliders', onClick: () => sortDialog() },
     ...(isCloud() ? [{ label: tr('הורד הכל למכשיר (לעבודה בלי קליטה)'), icon: 'cloud', onClick: () => downloadForOffline(null) }, { label: tr('פנה מקום: הסר הורדות מהמכשיר (נשאר בענן)'), icon: 'trash', onClick: () => removeFromDevice(null) }] : []),
@@ -299,7 +302,7 @@ function makeDropTarget(node, folderId) {
       const keys = JSON.parse(raw);
       const o = { folders: [], plans: [] };
       keys.forEach((k) => (k[0] === 'f' ? o.folders : o.plans).push(k.slice(2)));
-      try { await S.moveItems(o, folderId); clearSel(); } catch (err) { UI.toast(err.message, { type: 'error' }); }
+      try { await A.moveTo(o, folderId); clearSel(); } catch (err) { UI.toast(err.message, { type: 'error' }); }
     } else if (e.dataTransfer.files?.length) {
       e.preventDefault(); e.stopPropagation();
       await A.importFiles([...e.dataTransfer.files], folderId);
@@ -329,7 +332,7 @@ function renderSelbar() {
     h('span', { class: 'sp' }),
     h('button', { class: 'btn sm', onclick: selectAll }, tr('בחר הכל')),
     h('button', { class: 'btn sm', onclick: async () => { if (await A.moveDialog(o, st.folderId)) clearSel(); } }, icon('move', 16), tr('העבר')),
-    o.plans.length ? h('button', { class: 'btn sm', onclick: () => setClip(o, false) }, icon('copy', 16), tr('העתק')) : null,
+    h('button', { class: 'btn sm', onclick: () => setClip(o, false) }, icon('copy', 16), tr('העתק')),
     h('button', { class: 'btn sm', onclick: () => B.downloadItems(o) }, icon('download', 16), tr('הורד')),
     isCloud() ? h('button', { class: 'btn sm', onclick: () => { downloadForOffline(o); clearSel(); } }, icon('cloud', 16), tr('למכשיר')) : null,
     isCloud() ? h('button', { class: 'btn sm', onclick: () => { removeFromDevice(o); clearSel(); } }, icon('trash', 16), tr('הסר מהמכשיר')) : null,
@@ -359,8 +362,7 @@ async function batchRename(o) {
   });
   if (!r) return;
   const nm = (n) => pre.value + (find.value ? n.split(find.value).join(rep.value) : n) + suf.value;
-  for (const id of o.folders) { const f = S.P.folders.get(id); if (f) await S.renameFolder(id, nm(f.name) || f.name); }
-  for (const id of o.plans) { const p = S.P.plans.get(id); if (p) await S.renamePlan(id, nm(p.name) || p.name); }
+  await A.renameMany([...o.folders, ...o.plans].map((id) => { const x = S.P.folders.get(id) || S.P.plans.get(id); return [id, x ? nm(x.name) : '']; }));
   clearSel();
 }
 
@@ -370,9 +372,7 @@ function clipName() {
   return n > 1 ? tr('{0} פריטים', n) : dn((clip.plans.length ? S.P.plans.get(clip.plans[0]) : S.P.folders.get(clip.folders[0]))?.name || '');
 }
 function setClip(o, cut) {
-  if (!cut && !o.plans.length) { UI.toast(tr('אפשר להעתיק תוכניות. תיקיות אפשר להעביר'), { type: 'error' }); return; }
-  if (!cut && o.folders.length) UI.toast(tr('התוכניות שנבחרו הועתקו, בלי התיקיות'));
-  clip = { plans: [...o.plans], folders: cut ? [...o.folders] : [], cut, bar: true };
+  clip = { plans: [...o.plans], folders: [...o.folders], cut, bar: true };
   clearSel();
 }
 function closeClip() { clip = null; renderClip(); }
@@ -394,16 +394,18 @@ async function pasteClip(fid) {
   const where = dn(fid ? S.P.folders.get(fid)?.name : S.P.project.name);
   pasting = true;
   try {
-    if (c.cut) { await S.moveItems({ plans, folders }, fid); clip = null; }
-    else { for (const id of plans) await S.duplicatePlan(id, fid || null); c.bar = false; }
+    if (c.cut) { await A.moveTo({ plans, folders }, fid); clip = null; }
+    else { if ((await A.copyTo({ plans, folders }, fid || null)) === null) return; c.bar = false; }
     UI.toast(c.cut ? tr('הועבר אל "{0}"', where) : tr('הודבק ב"{0}"', where));
   } catch (e) { UI.toast(e.message, { type: 'error' }); }
   finally { pasting = false; renderClip(); }
 }
 // Ctrl+C / Ctrl+X על הפריטים שנבחרו (או על הפריט שמתחת לעכבר), Ctrl+V בתיקייה הפתוחה. לפי e.code, כדי שיעבוד גם במקלדת עברית
 function clipKeys(e) {
-  if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.repeat || !['KeyC', 'KeyX', 'KeyV'].includes(e.code)) return;
-  if (e.target.closest?.('input, textarea, select, [contenteditable]')) return;
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.repeat || !['KeyC', 'KeyX', 'KeyV', 'KeyZ', 'KeyY'].includes(e.code)) return;
+  if (e.target.closest?.('input:not([type=checkbox]), textarea, select, [contenteditable]')) return;
+  if (e.code === 'KeyZ' || e.code === 'KeyY') { e.preventDefault(); if (pasting) return; if (e.code === 'KeyY' || e.shiftKey) H.redo(); else H.undo(); return; }
+  if (e.shiftKey) return;
   if (e.code === 'KeyV') {
     if (!clip) return;
     e.preventDefault();
@@ -430,6 +432,7 @@ function folderMenu(id, anchor) {
     ] : []),
     { label: personal() ? tr('שנה שם (רק אצלי)') : tr('שנה שם'), icon: 'edit', onClick: () => A.renameFolderDialog(id) },
     { label: tr('העבר…'), icon: 'move', onClick: () => A.moveDialog({ folders: [id], plans: [] }, S.P.folders.get(id)?.parentId) },
+    { label: tr('העתק'), icon: 'copy', onClick: () => setClip({ folders: [id], plans: [] }, false) },
     ...(isCloud() ? [{ label: tr('הורד תיקייה למכשיר (לעבודה בלי קליטה)'), icon: 'cloud', onClick: () => downloadForOffline({ folders: [id], plans: [] }) }, { label: tr('הסר את התיקייה מהמכשיר (נשאר בענן)'), icon: 'trash', onClick: () => removeFromDevice({ folders: [id], plans: [] }) }] : []),
     { label: tr('הורד כ-ZIP'), icon: 'download', onClick: () => B.downloadItems({ folders: [id], plans: [] }) },
     ...(isAdmin() ? [{ label: tr('הרשאות עובדים…'), icon: 'lock', onClick: () => grantsDialog({ folderId: id }) }] : []),
@@ -444,7 +447,7 @@ function planMenu(id, anchor) {
     { label: personal() ? tr('שנה שם (רק אצלי)') : tr('שנה שם'), icon: 'edit', onClick: () => A.renamePlanDialog(id) },
     { label: tr('העבר…'), icon: 'move', onClick: () => A.moveDialog({ folders: [], plans: [id] }, p.folderId) },
     { label: tr('העתק'), icon: 'copy', onClick: () => setClip({ folders: [], plans: [id] }, false) },
-    ...(canEditHere(p.folderId) ? [{ label: tr('שכפל כאן'), icon: 'copy', onClick: async () => { try { await S.duplicatePlan(id); UI.toast(tr('הועתק')); } catch (e) { UI.toast(e.message, { type: 'error' }); } } }] : []),
+    ...(canEditHere(p.folderId) ? [{ label: tr('שכפל כאן'), icon: 'copy', onClick: async () => { try { if ((await A.copyTo({ folders: [], plans: [id] })) !== null) UI.toast(tr('הועתק')); } catch (e) { UI.toast(e.message, { type: 'error' }); } } }] : []),
     { label: tr('גרסאות'), icon: 'clock', onClick: () => A.versionsDialog(id) },
     ...(needsDownload(p) ? [{ label: tr('שמור במכשיר (לעבודה בלי קליטה)'), icon: 'cloud', onClick: () => downloadForOffline({ folders: [], plans: [id] }) }] : []),
     ...(isCloud() && isLocal(p.currentVersionId) && S.curVer(p)?.driveId ? [{ label: tr('הסר מהמכשיר (נשאר בענן)'), icon: 'trash', onClick: () => removeFromDevice({ folders: [], plans: [id] }) }] : []),
@@ -589,7 +592,7 @@ async function endCarry(x, y) {
   const same = o.folders.every((id) => (S.P.folders.get(id)?.parentId || null) === (dest || null)) && o.plans.every((id) => (S.P.plans.get(id)?.folderId || null) === (dest || null));
   if (same) { UI.toast(tr('הפריטים כבר נמצאים בתיקייה הזו'), { ms: 2000 }); clearSel(); return; }
   try {
-    await S.moveItems(o, dest);
+    await A.moveTo(o, dest);
     const name = dest ? S.P.folders.get(dest)?.name : S.P.project.name;
     UI.toast(tr('הועברו {0} פריטים אל "{1}"', c.keys.length, name), { ms: 2500 });
     clearSel();
