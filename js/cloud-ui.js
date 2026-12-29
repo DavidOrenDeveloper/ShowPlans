@@ -321,6 +321,28 @@ export async function usersDialog() {
 }
 
 // ---------- הרשאות לתיקייה/תוכנית (מנהל) ----------
+// שמירת רמה אחת לעובד על כמה תיקיות/תוכניות, במעט בקשות. תמיד לפי מה שקיים כרגע בשרת ולא לפי מה שנטען לחלון,
+// כדי שהרשאה שכבר נשמרה (לחיצה כפולה, רשת שנקטעה, מכשיר אחר) תתעדכן ולא תיכשל על כפילות.
+async function saveGrants(userId, targets, level) {
+  const sb = client(), ok = (r) => { if (r.error) throw r.error; return r.data; };
+  for (const col of ['folder_id', 'plan_id']) {
+    const all = targets.filter(([c]) => c === col).map(([, id]) => id);
+    for (let i = 0; i < all.length; i += 100) {
+      const ids = all.slice(i, i + 100);
+      if (!level) { ok(await sb.from('grants').delete().eq('user_id', userId).in(col, ids)); continue; }
+      for (let n = 0; ; n++) {
+        const have = ok(await sb.from('grants').select('*').eq('user_id', userId).in(col, ids));
+        const upd = have.filter((g) => g.level !== level).map((g) => g.id), got = new Set(have.map((g) => g[col]));
+        if (upd.length) ok(await sb.from('grants').update({ level }).in('id', upd));
+        const add = ids.filter((id) => !got.has(id)).map((id) => ({ user_id: userId, [col]: id, level }));
+        if (!add.length) break;
+        const { error } = await sb.from('grants').insert(add);
+        if (!error) break;
+        if (error.code !== '23505' || n >= 2) throw error; // 23505 = נוספה בינתיים: קוראים שוב ומעדכנים
+      }
+    }
+  }
+}
 const LEVELS = [['', tr('ללא הרשאה ישירה')], ['none', tr('חסום (ללא גישה)')], ['view', tr('צפייה בלבד')], ['mark', tr('צפייה + סימונים')], ['edit', tr('עריכה מלאה')]];
 export async function grantsDialog({ folderId = null, planId = null }) {
   const sb = client();
@@ -352,10 +374,11 @@ export async function grantsDialog({ folderId = null, planId = null }) {
   body.append(selBar, list);
 
   async function setGrant(uid, value) {
-    const ex = direct(uid);
-    if (!value) { if (ex) { const { error } = await sb.from('grants').delete().eq('id', ex.id); if (error) throw error; all.splice(all.indexOf(ex), 1); } }
-    else if (ex) { if (ex.level !== value) { const { error } = await sb.from('grants').update({ level: value }).eq('id', ex.id); if (error) throw error; ex.level = value; } }
-    else { const { data, error } = await sb.from('grants').insert({ user_id: uid, [col]: tid, level: value }).select().single(); if (error) throw error; all.push(data); }
+    await saveGrants(uid, [[col, tid]], value);
+    const { data, error } = await sb.from('grants').select('*').eq('user_id', uid).eq(col, tid);
+    if (error) throw error;
+    const ex = direct(uid); if (ex) all.splice(all.indexOf(ex), 1);
+    all.push(...(data || []));
   }
   const fail = (e) => UI.toast(tr('שגיאה: ') + (/check constraint|grants_level/i.test(e.message || '') ? tr('חסימה דורשת להריץ את קובץ ה-SQL החדש (update-v2.sql) ב-Supabase') : e.message), { type: 'error', ms: 6000 });
   // מה העובד מקבל בפועל (כולל ירושה)
@@ -395,7 +418,7 @@ export async function grantsDialog({ folderId = null, planId = null }) {
           try { for (const id of ids) await setGrant(id, sel.value); UI.toast(tr('עודכנו {0} עובדים', ids.length)); selected.clear(); } catch (e) { fail(e); }
           paint();
         } }, tr('החל על הנבחרים')),
-        h('button', { class: 'btn sm', onclick: () => { selected.clear(); paint(); } }, tr('נקה בחירה'))) : null);
+        h('button', { class: 'btn sm', onclick: () => { selected.clear(); paint(); } }, tr('נקה בחירה'))) : '');
   }
   paint();
   return m.promise;
@@ -422,8 +445,9 @@ export async function workerAccessDialog(userId = null) {
   const search = h('input', { type: 'search', placeholder: tr('חיפוש תיקייה או תוכנית…'), 'aria-label': tr('חיפוש') });
   const selBar = h('div', { class: 'wa-sel hidden' });
   const tree = h('div', { class: 'users' });
+  const blockBtn = h('button', { class: 'btn sm danger', onclick: () => blockAll() }, tr('הסר את כל הגישה של העובד'));
   body.append(h('p', { class: 'hint' }, tr('בוחרים עובד ואז קובעים לכל תיקייה או תוכנית אם הוא רואה אותה. הרשאה על תיקייה חלה על כל מה שבתוכה, ואפשר לחסום תוכנית ספציפית בתוכה. אפשר לסמן כמה פריטים ולשנות את כולם בבת אחת. לחיצה על שם תוכנית פותחת אותה לצפייה.')),
-    h('label', {}, tr('עובד')), who, summary, search, selBar, tree);
+    h('label', {}, tr('עובד')), who, summary, blockBtn, search, selBar, tree);
 
   const direct = (col, id) => grants.find((g) => g[col] === id);
   const folderLevel = (fid) => folderLevelFrom(grants, fid, S.P.folders);
@@ -431,12 +455,12 @@ export async function workerAccessDialog(userId = null) {
   const levelName = (n) => ['', 'view', 'mark', 'edit'][n] || '';
   const keyOf = (col, id) => (col === 'folder_id' ? 'f:' : 'p:') + id;
 
-  async function setGrant(col, id, value) {
-    const existing = direct(col, id);
-    if (!value) { if (existing) { const { error: e } = await sb.from('grants').delete().eq('id', existing.id); if (e) throw e; grants.splice(grants.indexOf(existing), 1); } }
-    else if (existing) { if (existing.level !== value) { const { error: e } = await sb.from('grants').update({ level: value }).eq('id', existing.id); if (e) throw e; existing.level = value; } }
-    else { const { data, error: e } = await sb.from('grants').insert({ user_id: uid, [col]: id, level: value }).select().single(); if (e) throw e; grants.push(data); }
+  async function refetch(who1) {
+    const { data, error: e } = await sb.from('grants').select('*').eq('user_id', who1);
+    if (e) throw e;
+    if (who1 === uid) grants = data || [];
   }
+  async function setGrants(targets, value) { const u = uid; try { await saveGrants(u, targets, value); } finally { await refetch(u).catch(() => { /* מוצג מה שהיה */ }); } }
   function levelSelect(col, id, inherited) {
     const opts = LEVELS.filter(([v]) => v !== 'none' || inherited > 0 || direct(col, id)?.level === 'none')
       .map(([v, t]) => h('option', { value: v }, v === '' ? (inherited > 0 ? tr('לפי התיקייה: {0}', LEVEL_TEXT[levelName(inherited)]) : tr('ללא גישה')) : t));
@@ -444,7 +468,7 @@ export async function workerAccessDialog(userId = null) {
     sel.value = direct(col, id)?.level || '';
     sel.addEventListener('change', async () => {
       sel.disabled = true;
-      try { await setGrant(col, id, sel.value); UI.toast(tr('נשמר')); paint(); }
+      try { await setGrants([[col, id]], sel.value); UI.toast(tr('נשמר')); paint(); }
       catch (e) { UI.toast(tr('שגיאה: ') + (/check constraint|grants_level/i.test(e.message || '') ? tr('חסימה דורשת להריץ את קובץ ה-SQL החדש (update-v2.sql) ב-Supabase') : e.message), { type: 'error', ms: 6000 }); sel.value = direct(col, id)?.level || ''; sel.disabled = false; }
     });
     return sel;
@@ -491,14 +515,32 @@ export async function workerAccessDialog(userId = null) {
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!allOn, onchange: (e) => { visibleKeys.forEach((k) => (e.target.checked ? selected.add(k) : selected.delete(k))); paint(); } }), tr('בחר הכל (מה שמוצג)')),
       n ? h('div', { class: 'row wrap' }, h('b', {}, tr('{0} נבחרו', n)), sel,
         h('button', { class: 'btn sm primary', onclick: () => applyBulk(sel.value) }, tr('החל על הנבחרים')),
-        h('button', { class: 'btn sm', onclick: () => { selected.clear(); paint(); } }, tr('נקה בחירה'))) : null);
+        h('button', { class: 'btn sm', onclick: () => { selected.clear(); paint(); } }, tr('נקה בחירה'))) : '');
   }
-  async function applyBulk(value) {
+  let busy = false;
+  async function working(fn) { // נועל את החלון בזמן השמירה, כדי שלחיצה כפולה או החלפת עובד באמצע לא יתערבבו
+    if (busy) return;
+    busy = true; who.disabled = true; selBar.inert = tree.inert = blockBtn.disabled = true; summary.textContent = tr('שומר…');
+    try { await fn(); }
+    catch (e) { UI.toast(tr('שגיאה: ') + (/check constraint|grants_level/i.test(e.message || '') ? tr('חסימה דורשת להריץ את קובץ ה-SQL החדש (update-v2.sql) ב-Supabase') : e.message), { type: 'error', ms: 6000 }); }
+    finally { busy = false; who.disabled = false; selBar.inert = tree.inert = false; paint(); }
+  }
+  const applyBulk = (value) => working(async () => {
     const keys = [...selected];
-    try {
-      for (const k of keys) await setGrant(k[0] === 'f' ? 'folder_id' : 'plan_id', k.slice(2), value);
-      UI.toast(tr('עודכנו {0} פריטים', keys.length)); selected.clear(); paint();
-    } catch (e) { UI.toast(tr('שגיאה: ') + (/check constraint|grants_level/i.test(e.message || '') ? tr('חסימה דורשת להריץ את קובץ ה-SQL החדש (update-v2.sql) ב-Supabase') : e.message), { type: 'error', ms: 6000 }); paint(); }
+    await setGrants(keys.map((k) => [k[0] === 'f' ? 'folder_id' : 'plan_id', k.slice(2)]), value);
+    UI.toast(tr('עודכנו {0} פריטים', keys.length)); selected.clear();
+  });
+  // עובד שעזב: מסירים את כל ההרשאות שלו (וגם את מסך החריגים). בלי הרשאה עובד לא רואה כלום, גם לא תוכניות שיתווספו
+  async function blockAll() {
+    const u = users.find((x) => x.id === uid);
+    if (busy || !(await UI.confirmBox(tr('להסיר את כל הגישה של {0}? הוא לא יראה אף תיקייה או תוכנית, גם לא חדשות. החשבון והסימונים שלו נשארים. כדי להחזיר גישה צריך לקבוע אותה מחדש.', u.display_name || u.email), { title: tr('הסרת כל הגישה'), danger: true, okText: tr('הסר גישה') }))) return;
+    await working(async () => {
+      const { error: e } = await sb.from('grants').delete().eq('user_id', u.id);
+      if (e) throw e;
+      if (u.perms?.exc && u.perms.exc !== 'none') { const perms = { ...u.perms, exc: 'none' }; const { error: e2 } = await sb.from('profiles').update({ perms }).eq('id', u.id); if (e2) throw e2; u.perms = perms; }
+      await refetch(u.id); selected.clear();
+      UI.toast(tr('כל הגישה של {0} הוסרה', u.display_name || u.email));
+    });
   }
   function paint() {
     const rows = [];
@@ -507,11 +549,12 @@ export async function workerAccessDialog(userId = null) {
     tree.replaceChildren(...(rows.length ? rows : [h('p', { class: 'hint' }, filter ? tr('לא נמצאו תוצאות.') : tr('אין תיקיות או תוכניות.'))]));
     const vis = [...S.P.plans.values()].filter((p) => planLevel(p) > 0).length;
     summary.textContent = tr('העובד רואה {0} מתוך {1} תוכניות.', vis, S.P.plans.size);
+    { const u = users.find((x) => x.id === uid); blockBtn.disabled = busy || (!grants.length && (u?.perms?.exc || 'none') === 'none'); }
     paintSel();
   }
   async function loadUser() {
     tree.replaceChildren(h('p', { class: 'hint' }, tr('טוען…')));
-    selected.clear();
+    selected.clear(); blockBtn.disabled = true;
     const { data, error: e } = await sb.from('grants').select('*').eq('user_id', uid);
     if (e) { tree.replaceChildren(h('p', { class: 'msg' }, tr('שגיאה: ') + e.message)); return; }
     grants = data || [];
@@ -549,22 +592,8 @@ export async function bulkGrantsDialog({ folders = [], plans = [] }) {
     const changes = [...sels].filter(([, s]) => s.value !== 'keep').map(([id, s]) => [id, s.value]);
     if (!changes.length) { UI.toast(tr('לא נבחר שינוי')); return false; }
     try {
-      const [fg, pg] = await Promise.all([
-        folders.length ? sb.from('grants').select('*').in('folder_id', folders) : { data: [] },
-        plans.length ? sb.from('grants').select('*').in('plan_id', plans) : { data: [] },
-      ]);
-      const have = [...(fg.data || []), ...(pg.data || [])];
-      const inserts = [];
-      for (const [userId, level] of changes) {
-        const targets = [...folders.map((id) => ['folder_id', id]), ...plans.map((id) => ['plan_id', id])];
-        for (const [col, id] of targets) {
-          const ex = have.find((g) => g.user_id === userId && g[col] === id);
-          if (!level) { if (ex) { const { error: e } = await sb.from('grants').delete().eq('id', ex.id); if (e) throw e; } }
-          else if (ex) { if (ex.level !== level) { const { error: e } = await sb.from('grants').update({ level }).eq('id', ex.id); if (e) throw e; } }
-          else inserts.push({ user_id: userId, [col]: id, level });
-        }
-      }
-      if (inserts.length) { const { error: e } = await sb.from('grants').insert(inserts); if (e) throw e; }
+      const targets = [...folders.map((id) => ['folder_id', id]), ...plans.map((id) => ['plan_id', id])];
+      for (const [userId, level] of changes) await saveGrants(userId, targets, level);
       UI.toast(tr('ההרשאות עודכנו'));
       mm.close(true);
       return true;

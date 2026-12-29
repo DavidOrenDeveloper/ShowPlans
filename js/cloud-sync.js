@@ -11,7 +11,7 @@ import { createItemSync } from './item-sync.js';
 import * as OVR from './overrides.js';
 import { fmtSize } from './util.js';
 
-const st = { pushing: false, again: false, pulling: false, timer: 0, pullTimer: 0, err: '', last: 0, started: false, fullNext: true, denied: false, offset: 0 };
+const st = { pushing: false, again: false, pulling: false, timer: 0, pullTimer: 0, err: '', last: 0, started: false, fullNext: false, check: true, ovrAt: 0, denied: false, offset: 0 };
 let dirtyItems = 0;
 const subs = new Set();
 export const onSyncStatus = (fn) => { subs.add(fn); return () => subs.delete(fn); };
@@ -105,7 +105,7 @@ const items = createItemSync({
   planOfVersion: (vid) => S.P.versions.get(vid)?.planId,
   planLevel: (pid) => levelOfPlan(pid, S.R.plans, S.R.folders),
   planInFolder: (pid, fid) => { const p = S.R.plans.get(pid); if (!p) return false; let f = p.folderId ? S.R.folders.get(p.folderId) : null, g = 0; while (f && g++ < 200) { if (f.id === fid) return true; f = f.parentId ? S.R.folders.get(f.parentId) : null; } return false; },
-  fetchChanged: (t, full) => fetchChanged(t, full), fetchIds: (t) => fetchIds(t), setSince: (t, v) => setSince(t, v),
+  fetchChanged: (t, full, localOf) => fetchChanged(t, full, localOf), setSince: (t, v) => setSince(t, v),
   addTomb: (t) => { tombs.push(t); saveTombs(); schedulePush(300); },
   emit: (vids) => S.emitItems(vids), log: diag,
 });
@@ -136,25 +136,28 @@ async function remoteWrite(table, rec, row, markDone) {
   const stampv = rec.updatedAt;
   let ok = false;
   if (!rec._s) {
-    const { error } = await sb.from(table).insert(row);
-    if (!error) ok = true;
+    // זמן העדכון שהשרת קבע נשמר, כדי לא להוריד בחזרה את מה שהרגע העלינו. רק ל-versions: בתיקייה/תוכנית חדשה בדיקת הצפייה (RLS) רצה לפני שהשורה קיימת
+    const q = sb.from(table).insert(row);
+    const { data: ins, error } = await (table === 'versions' ? q.select('id,updated_at') : q);
+    if (!error) { ok = true; if (ins?.[0]) rec._srv = ins[0].updated_at; }
     else if (error.code === '23505') rec._s = 1;                       // כבר קיים – נמשיך לעדכון
     else if (error.code === '42501') { diag.warn('write:' + table, tr('אין הרשאה להוסיף לענן (RLS 42501)'), { id: rec.id, name: rec.name || rec.fileName }); return 'denied-new'; }
     else throw tag(error, 'write:' + table, { op: 'insert', id: rec.id, name: rec.name || rec.fileName });
   }
   if (!ok) {
-    let { data, error } = await sb.from(table).update(row).eq('id', rec.id).select('id');
+    let { data, error } = await sb.from(table).update(row).eq('id', rec.id).select('id,updated_at');
     if (error && error.code === 'P0001' && table === 'versions') {
       // המזהה המקומי של קובץ ה-Drive שונה מזה שבענן (למשל אחרי העלאה כפולה). הענן הוא המקור הקובע.
       const { data: cur } = await sb.from('versions').select('drive_file_id').eq('id', rec.id).maybeSingle();
       if (cur?.drive_file_id && cur.drive_file_id !== row.drive_file_id) {
         diag.warn('write:versions', tr('מזהה הקובץ המקומי שונה מזה שבענן. משתמשים בזה שבענן'), { id: rec.id, name: rec.fileName, local: row.drive_file_id, cloud: cur.drive_file_id });
         row.drive_file_id = cur.drive_file_id; rec.driveId = cur.drive_file_id;
-        ({ data, error } = await sb.from(table).update(row).eq('id', rec.id).select('id'));
+        ({ data, error } = await sb.from(table).update(row).eq('id', rec.id).select('id,updated_at'));
       }
     }
     if (error) throw tag(error, 'write:' + table, { op: 'update', id: rec.id, name: rec.name || rec.fileName, driveId: row.drive_file_id });
     if (!data || !data.length) { diag.warn('write:' + table, tr('העדכון לא נקלט בענן (אין הרשאה או שהרשומה לא קיימת)'), { id: rec.id, name: rec.name || rec.fileName }); return 'denied'; }
+    rec._srv = data[0].updated_at;
   }
   rec._s = 1;
   if (rec.updatedAt === stampv) rec._d = 0;
@@ -221,7 +224,7 @@ async function pushFolders() {
   const list = [...S.R.folders.values()].filter((f) => f._d).sort((a, b) => depth(a) - depth(b));
   for (const f of list) {
     const r = await remoteWrite('folders', f, { id: f.id, parent_id: f.parentId || null, data: strip(f), deleted: false }, (x) => db.put('folders', x));
-    if (r === 'denied') { f._d = 0; await db.put('folders', f); deniedToast(tr('שינוי התיקייה')); }
+    if (r === 'denied') { f._d = 0; f._srv = null; await db.put('folders', f); deniedToast(tr('שינוי התיקייה')); }
     else if (r === 'denied-new') { deniedToast(tr('יצירת תיקייה כאן')); await S.purgeLocal({ folderIds: [f.id] }); }
   }
 }
@@ -229,7 +232,7 @@ async function pushPlans() {
   const list = [...S.R.plans.values()].filter((p) => p._d);
   for (const p of list) {
     const r = await remoteWrite('plans', p, { id: p.id, folder_id: p.folderId || null, data: strip(p), deleted: false }, (x) => db.put('plans', x));
-    if (r === 'denied') { p._d = 0; await db.put('plans', p); deniedToast(tr('שינוי התוכנית')); }
+    if (r === 'denied') { p._d = 0; p._srv = null; await db.put('plans', p); deniedToast(tr('שינוי התוכנית')); }
     else if (r === 'denied-new') {
       deniedToast(tr('הוספת תוכניות כאן'));
       await S.purgeLocal({ planIds: [p.id], versionIds: S.versionsOf(p.id).map((v) => v.id) });
@@ -255,7 +258,7 @@ async function pushVersions() {
     delete data.thumb;
     if (th?.blob && th.blob.size < 120000) data.thumb = await blobToB64(th.blob);
     const r = await remoteWrite('versions', v, { id: v.id, plan_id: v.planId, drive_file_id: v.driveId, data, deleted: false }, (x) => db.put('versions', x));
-    if (r === 'denied') { v._d = 0; await db.put('versions', v); deniedToast(tr('שינוי הגרסה')); }
+    if (r === 'denied') { v._d = 0; v._srv = null; await db.put('versions', v); deniedToast(tr('שינוי הגרסה')); }
     else if (r === 'denied-new') { deniedToast(tr('הוספת גרסה')); await S.purgeLocal({ versionIds: [v.id] }); }
   }
 }
@@ -312,69 +315,117 @@ async function uploadFile(v) {
 // ---------- משיכה מהענן ----------
 export function schedulePull(full = false, ms = 800) {
   if (!st.started || !isCloud()) return;
-  if (full) st.fullNext = true;
+  if (full === 'check') st.check = true; else if (full) st.fullNext = true; // check = סריקה מלאה רק אם ההרשאות השתנו או שעבר זמן
   clearTimeout(st.pullTimer); st.pullTimer = setTimeout(pullAll, ms);
 }
 const getSince = async (t) => (await db.get('meta', 'pull:' + t))?.v || '1970-01-01T00:00:00Z';
 const setSince = (t, v) => db.put('meta', { key: 'pull:' + t, v });
 
-// full = משיכה מלאה (למשל אחרי שינוי הרשאות): מתחילים מההתחלה ולא מהסמן. אחרת פריט שהמנהל רק עכשיו נתן עליו הרשאה,
+// משיכה בשני שלבים, כדי לא לבזבז תעבורה: קודם רק מזהה + זמן עדכון של כל שורה, ואז מורידים את התוכן (כולל התמונה הממוזערת)
+// רק של שורות שחסרות במכשיר או שהשתנו.
+// full = סריקה של כל מה שנראה לי בענן (ולא רק מהסמן). אחרת פריט שהמנהל רק עכשיו נתן עליו הרשאה,
 // ושעודכן לאחרונה לפני הסמן של העובד, לא היה נמשך לעולם.
-async function fetchChanged(table, full = false) {
-  const sb = client(); const since = full ? '1970-01-01T00:00:00Z' : await getSince(table);
-  // עמודים קטנים עם מצביע לפי זמן עדכון (במקום offset): כל שאילתה נשארת קלה גם כשהרשאות השורות (RLS) יקרות לחישוב,
+const pullCache = new Map(); // תוכן שכבר ירד במשיכה שנקטעה: לא מורידים אותו שוב בניסיון הבא
+async function fetchHeads(table, since, full) {
+  const sb = client(), cols = table === 'items' ? 'id,updated_at,deleted,kind' : 'id,updated_at,deleted';
+  // עמודים עם מצביע לפי זמן עדכון (במקום offset): כל שאילתה נשארת קלה גם כשהרשאות השורות (RLS) יקרות לחישוב,
   // ובמקרה של "statement timeout" (57014) מקטינים את העמוד ומנסים שוב.
-  const rows = [], seen = new Set();
-  let cursor = since, lim = 300, tries = 0;
+  const heads = new Map(), seen = new Set();
+  let cursor = since, lim = 500, tries = 0;
   for (;;) {
-    const { data, error } = await sb.from(table).select('*').gte('updated_at', cursor).order('updated_at').order('id').limit(lim);
+    const { data, error } = await sb.from(table).select(cols).gte('updated_at', cursor).order('updated_at').order('id').limit(lim);
     if (error) {
       if (error.code === '57014' && lim > 40 && tries++ < 6) { lim = Math.max(40, Math.floor(lim / 2)); continue; }
       throw error;
     }
     const fresh = data.filter((r) => !seen.has(r.id + '|' + r.updated_at));
-    fresh.forEach((r) => { seen.add(r.id + '|' + r.updated_at); rows.push(r); });
-    if (data.length < lim) break;
-    if (!fresh.length) { lim *= 2; if (lim > 6000) break; continue; } // עמוד שלם עם אותו זמן עדכון: מגדילים כדי להתקדם
+    fresh.forEach((r) => { seen.add(r.id + '|' + r.updated_at); heads.set(r.id, r); });
+    // בסריקה מלאה ממשיכים עד שאין יותר חדש: לפי הרשימה הזו נמחק מהמכשיר מה שלא נמצא, ולכן אסור שתהיה חלקית
+    if (data.length < lim && (!full || !fresh.length)) break;
+    if (!fresh.length) { lim *= 2; if (lim > 6000) { if (full) throw new Error('pull: page overflow ' + table); break; } continue; } // עמוד שלם עם אותו זמן עדכון: מגדילים כדי להתקדם
     cursor = data[data.length - 1].updated_at;
   }
-  return { rows, since };
+  return [...heads.values()];
 }
-async function fetchIds(table) {
-  const sb = client(); const ids = new Set(); let from = 0;
-  for (;;) {
-    const { data, error } = await sb.from(table).select('id').eq('deleted', false).order('id').range(from, from + 999);
-    if (error) throw error;
-    data.forEach((r) => ids.add(r.id));
-    if (data.length < 1000) break;
-    from += 1000;
+async function fetchRows(table, need) {
+  const sb = client(), rows = [], queue = [], ids = [];
+  for (const x of need) {
+    const c = pullCache.get(table + '|' + x.id);
+    if (c && c.updated_at === x.updated_at) rows.push(c); else ids.push(x.id);
   }
-  return ids;
+  for (let i = 0; i < ids.length; i += 100) queue.push(ids.slice(i, i + 100));
+  const worker = async () => {
+    for (let part; (part = queue.shift());) {
+      const { data, error } = await sb.from(table).select('*').in('id', part);
+      if (error) {
+        if (error.code === '57014' && part.length > 5) { const m = part.length >> 1; queue.push(part.slice(0, m), part.slice(m)); continue; }
+        throw error;
+      }
+      for (const r of data) { pullCache.set(table + '|' + r.id, r); rows.push(r); }
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  return rows;
 }
+// localOf(head) => הרשומה שבמכשיר (או כלום)
+async function fetchChanged(table, full, localOf) {
+  const since = full ? '1970-01-01T00:00:00Z' : await getSince(table);
+  const heads = await fetchHeads(table, since, full);
+  const gone = [], need = [];
+  for (const x of heads) {
+    const loc = await localOf(x);
+    if (loc?._d) continue;                                     // יש שינוי מקומי שממתין לדחיפה
+    if (x.deleted) { if (loc) gone.push(x); continue; }
+    if (!loc || loc._srv !== x.updated_at) need.push(x);
+  }
+  const rows = need.length ? await fetchRows(table, need) : [];
+  return { rows: [...gone, ...rows], max: heads.reduce((m, r) => (r.updated_at > m ? r.updated_at : m), since), ids: new Set(heads.filter((x) => !x.deleted).map((x) => x.id)) };
+}
+
+// טביעת אצבע של מה שמותר לי לראות (תפקיד, הרשאות ושיתופים). אם השתנתה מאז הסריקה המלאה האחרונה – צריך סריקה מלאה
+async function accessSig() {
+  if (isAdmin()) return 'admin';
+  await loadGrants(); await items.loadShares();
+  const g = (cloud.grants || []).map((x) => [x.folder_id, x.plan_id, x.level].join(':')).sort();
+  return JSON.stringify([cloud.user?.id, g, [...items.shares.items].map(String).sort(), items.shares.authors.map((a) => [a.author_id, a.plan_id, a.folder_id, a.level].join(':')).sort()]);
+}
+const FULL_EVERY = () => (isAdmin() ? 6 * 3600e3 : 30 * 60e3); // לעובד תכוף יותר: תוכנית יכולה לצאת מהתיקיות שלו בלי שההרשאות השתנו
+const OVR_EVERY = 10 * 60e3;
 
 async function pullAll() {
   if (!ready()) return;
-  if (st.pulling) { st.fullNext = st.fullNext || false; clearTimeout(st.pullTimer); st.pullTimer = setTimeout(pullAll, 1500); return; }
+  if (st.pulling) { clearTimeout(st.pullTimer); st.pullTimer = setTimeout(pullAll, 1500); return; }
   st.pulling = true; emitStatus();
-  const full = st.fullNext; st.fullNext = false;
-  let stage = 'fetch';
+  let full = st.fullNext; const check = full || st.check; st.fullNext = false; st.check = false;
+  let stage = 'fetch', sig = null;
   try {
     stage = 'grants';
-    if (full) await loadGrants();
+    if (check) {
+      sig = await accessSig();
+      const lf = await db.get('meta', 'lastFull');
+      if (!lf || lf.sig !== sig || Math.abs(Date.now() - lf.at) > FULL_EVERY()) full = true;
+    }
     stage = 'fetch';
-    const F = await fetchChanged('folders', full), Pl = await fetchChanged('plans', full), V = await fetchChanged('versions', full);
+    // מועמדים להסרה נקבעים לפני השליפה, כדי לא למחוק פריט שנדחף לענן בזמן המשיכה
+    const cand = (m) => (full ? [...m.values()].filter((x) => x._s && !x._d).map((x) => x.id) : []);
+    const cF = cand(S.R.folders), cP = cand(S.R.plans), cV = cand(S.P.versions);
+    const F = await fetchChanged('folders', full, (x) => S.R.folders.get(x.id)), Pl = await fetchChanged('plans', full, (x) => S.R.plans.get(x.id)), V = await fetchChanged('versions', full, (x) => S.P.versions.get(x.id));
+    let movedIn = false; // תוכנית/תיקייה ותיקה שנכנסה עכשיו לתחום שלי: מה שבתוכה לא עודכן, ולכן צריך סריקה מלאה
+    const isMove = (r, loc, parent) => !isAdmin() && (loc ? (loc.folderId ?? loc.parentId ?? null) !== (parent || null) : Date.parse(r.updated_at) - Date.parse(r.created_at) > 60e3);
     const puts = { folders: [], plans: [], versions: [] }, purge = { folderIds: [], planIds: [], versionIds: [] }, thumbs = [];
 
     for (const r of F.rows) {
       const loc = S.R.folders.get(r.id); if (loc?._d) continue;
       if (loc && !r.deleted && loc._srv === r.updated_at) continue; // כבר אצלי
       if (r.deleted) { if (loc) purge.folderIds.push(r.id); continue; }
+      if (isMove(r, loc, r.parent_id)) movedIn = true;
       puts.folders.push({ ...r.data, id: r.id, parentId: r.parent_id || null, _s: 1, _srv: r.updated_at });
     }
     for (const r of Pl.rows) {
       const loc = S.R.plans.get(r.id); if (loc?._d) continue;
       if (loc && !r.deleted && loc._srv === r.updated_at) continue; // כבר אצלי
       if (r.deleted) { if (loc) purge.planIds.push(r.id); continue; }
+      if (isMove(r, loc, r.folder_id)) movedIn = true;
       puts.plans.push({ ...r.data, id: r.id, folderId: r.folder_id || null, _s: 1, _srv: r.updated_at });
     }
     for (const r of V.rows) {
@@ -395,24 +446,26 @@ async function pullAll() {
     // התאמה מלאה: מה שכבר לא נראה לי בענן (נמחק או שההרשאה הוסרה) נמחק מהמכשיר
     stage = 'reconcile';
     if (full) {
-      const [fi, pi, vi] = await Promise.all([fetchIds('folders'), fetchIds('plans'), fetchIds('versions')]);
-      for (const f of S.R.folders.values()) if (f._s && !f._d && !fi.has(f.id) && !puts.folders.some((x) => x.id === f.id)) purge.folderIds.push(f.id);
-      for (const p of S.R.plans.values()) if (p._s && !p._d && !pi.has(p.id) && !puts.plans.some((x) => x.id === p.id)) purge.planIds.push(p.id);
-      for (const v of S.P.versions.values()) if (v._s && !v._d && !vi.has(v.id) && !puts.versions.some((x) => x.id === v.id)) purge.versionIds.push(v.id);
+      for (const id of cF) if (!F.ids.has(id) && S.R.folders.has(id) && !S.R.folders.get(id)._d && !purge.folderIds.includes(id)) purge.folderIds.push(id);
+      for (const id of cP) if (!Pl.ids.has(id) && S.R.plans.has(id) && !S.R.plans.get(id)._d && !purge.planIds.includes(id)) purge.planIds.push(id);
+      for (const id of cV) if (!V.ids.has(id) && S.P.versions.has(id) && !S.P.versions.get(id)._d && !purge.versionIds.includes(id)) purge.versionIds.push(id);
     }
-    const maxOf = (rows, since) => rows.reduce((m, r) => (r.updated_at > m ? r.updated_at : m), since);
     stage = 'purge';
     if (purge.folderIds.length || purge.planIds.length || purge.versionIds.length) await S.purgeLocal(purge);
     else if (puts.folders.length || puts.plans.length || puts.versions.length) await S.reload();
-    await setSince('folders', maxOf(F.rows, F.since)); await setSince('plans', maxOf(Pl.rows, Pl.since)); await setSince('versions', maxOf(V.rows, V.since));
+    await setSince('folders', F.max); await setSince('plans', Pl.max); await setSince('versions', V.max);
     stage = 'items';
     await items.pull(full);
     stage = 'overrides';
-    if (S.hooks.personal() && (await OVR.pull(client(), cloud.user.id))) await S.reload();
+    if (S.hooks.personal() && (check || Date.now() - st.ovrAt > OVR_EVERY)) { if (await OVR.pull(client(), cloud.user.id)) await S.reload(); st.ovrAt = Date.now(); }
+    pullCache.clear();
+    if (full) await db.put('meta', { key: 'lastFull', at: Date.now(), sig });
+    else if (movedIn) schedulePull(true, 300);
     await refreshDirty();
     st.err = ''; st.last = Date.now();
     for (const v of puts.versions) if (!v.indexed) { /* ייאונדקס אחרי הורדת הקובץ */ }
   } catch (e) {
+    if (full) st.fullNext = true; else if (check) st.check = true; // נקטע באמצע: משלימים במשיכה הבאה
     st.err = friendly(tag(e, 'pull:' + stage, { full }));
   } finally {
     st.pulling = false; emitStatus();
@@ -718,17 +771,17 @@ export async function startSync() {
   refreshLocalFiles();
   initBgDownloads();
   S.hooks.guard = guard;
-  window.addEventListener('online', () => { emitStatus(); syncClock(); schedulePull(true, 300); schedulePush(300); });
+  window.addEventListener('online', () => { emitStatus(); syncClock(); schedulePull('check', 300); schedulePush(300); });
   window.addEventListener('offline', emitStatus);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { schedulePull(false, 300); schedulePush(300); } });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { schedulePull('check', 300); schedulePush(300); } });
   setInterval(() => { if (document.visibilityState === 'visible') { schedulePull(false, 0); } }, 60000);
   try {
     const sb = client();
     const ch = sb.channel('plans-sync');
     for (const t of ['folders', 'plans', 'versions']) ch.on('postgres_changes', { event: '*', schema: 'public', table: t }, () => schedulePull(false, 700));
     ch.on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, () => schedulePull(false, 400));
-    ch.on('postgres_changes', { event: '*', schema: 'public', table: 'user_overrides' }, () => schedulePull(false, 400));
-    for (const t of ['grants', 'item_shares', 'author_shares']) ch.on('postgres_changes', { event: '*', schema: 'public', table: t }, () => schedulePull(true, 500));
+    ch.on('postgres_changes', { event: '*', schema: 'public', table: 'user_overrides' }, () => { st.ovrAt = 0; schedulePull(false, 400); });
+    for (const t of ['grants', 'item_shares', 'author_shares']) ch.on('postgres_changes', { event: '*', schema: 'public', table: t }, () => { if (!isAdmin()) schedulePull('check', 500); }); // מנהל רואה הכול, הרשאות לא משנות מה יורד אליו
     ch.subscribe();
   } catch (e) { console.warn('realtime', e); }
   await pullAll();

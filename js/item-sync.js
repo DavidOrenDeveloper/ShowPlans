@@ -92,30 +92,32 @@ export function createItemSync(env) {
 
   // ---------- משיכה ----------
   async function pull(full) {
-    const { rows, since } = await env.fetchChanged('items', full);
+    // בסריקה מלאה: מה שבמכשיר נקרא לפני השליפה, כדי לא למחוק פריט שנוצר או נדחף בינתיים
+    const cands = new Map(), locals = new Map();
+    if (full) for (const store of ITEM_KINDS) {
+      const all = await env.db.getAll(store);
+      all.forEach((r) => locals.set(store + '|' + r.id, r));
+      cands.set(store, all.filter((r) => r._s && !r._d));
+    }
+    const localOf = (x) => (!ITEM_KINDS.includes(x.kind) ? null : full ? locals.get(x.kind + '|' + x.id) : env.db.get(x.kind, x.id));
+    const { rows, max, ids } = await env.fetchChanged('items', full, localOf);
     const touched = new Set();
     const byStore = new Map(ITEM_KINDS.map((k) => [k, { puts: [], dels: [] }]));
     for (const r of rows) {
       const b = byStore.get(r.kind); if (!b) continue;
       const loc = await env.db.get(r.kind, r.id);
       if (loc && !loc._d && loc._srv === r.updated_at) continue; // הד של השינוי שלנו
-      touched.add(r.version_id);
+      touched.add(r.version_id || loc?.versionId);
       if (r.deleted) { if (loc) b.dels.push(r.id); } else b.puts.push(fromRow(r));
     }
     // התאמה מלאה: מה שכבר לא נראה לנו בענן (נמחק, או שהשיתוף/ההרשאה בוטלו) מוסר מהמכשיר.
-    // מועמדים נקבעים לפני שליפת הרשימה, כדי לא למחוק פריט שנוצר בינתיים.
-    const cands = new Map();
-    if (full) for (const store of ITEM_KINDS) cands.set(store, (await env.db.getAll(store)).filter((r) => r._s && !r._d));
-    const ids = full ? await env.fetchIds('items') : null;
     for (const store of ITEM_KINDS) {
       const b = byStore.get(store);
       if (full) for (const r of cands.get(store)) if (!ids.has(r.id) && !b.puts.some((x) => x.id === r.id)) { b.dels.push(r.id); touched.add(r.versionId); }
       if (b.puts.length) await env.db.putManyIfClean(store, b.puts);
       if (b.dels.length) await env.db.delManyIfClean(store, b.dels);
     }
-    const maxAt = rows.reduce((m, r) => (r.updated_at > m ? r.updated_at : m), since);
-    await env.setSince('items', maxAt);
-    if (full) await loadShares();
+    await env.setSince('items', max);
     if (touched.size) env.emit([...touched]);
     return { changed: touched.size };
   }
