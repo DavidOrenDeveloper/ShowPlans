@@ -205,40 +205,65 @@ export function menu(anchor, items) {
 
 // ---------- בורר תיקייה ----------
 // מחזיר { id } (id=null לשורש) או null אם בוטל
+// אותו עץ צבעוני כמו בבורר התוכניות: כל תיקייה ראשית בצבע משלה, חיפוש, ופתיחה/סגירה של ענפים
 export function folderPicker({ title = tr('בחר תיקייה'), exclude = new Set(), okText = tr('העבר לכאן'), startId = null } = {}) {
-  let selected = startId;
-  const expanded = new Set(S.folderPath(startId).map((f) => f.id));
-  const list = h('div', { class: 'picker-list' });
-  const okBtnRef = {};
+  let selected = startId && S.P.folders.has(startId) ? startId : null;
+  const open = new Set(S.folderPath(selected).map((f) => f.id));
+  let inSearch = new Map(); // בחיפוש: פתיחה/סגירה ידנית של תיקייה
+  const q = h('input', { type: 'search', placeholder: tr('חיפוש תיקייה…'), 'aria-label': tr('חיפוש תיקייה…') });
+  const list = h('div', { class: 'picker-list tall' });
+  const dest = h('div', { class: 'picker-dest', dir: 'auto' });
   function render() {
-    list.textContent = '';
-    const row = (id, name, depth, hasKids) => {
-      const dis = id && exclude.has(id);
-      const r = h('div', {
-        class: 'picker-row ' + (selected === id ? 'sel ' : '') + (dis ? 'dis' : ''), style: { paddingInlineStart: 8 + depth * 18 + 'px' },
-        onclick: () => { if (dis) return; selected = id; render(); },
-      },
-      hasKids ? h('button', { class: 'twisty', type: 'button', onclick: (e) => { e.stopPropagation(); expanded.has(id) ? expanded.delete(id) : expanded.add(id); render(); } }, icon(expanded.has(id) ? 'chevD' : CHEV_FWD, 16)) : h('span', { class: 'twisty' }),
-      icon('folder', 18), h('span', { class: 'nm' }, name));
-      list.append(r);
+    const keepTop = list.scrollTop;
+    const matcher = S.makeNameMatcher(q.value), colors = FC.fcol().pick;
+    // בחיפוש מוצגות התיקיות המתאימות, תיקיות האב שלהן וכל מה שבתוכן
+    const build = (pid, all) => S.childFolders(pid).filter((f) => !exclude.has(f.id)).map((f) => {
+      const hit = !matcher || matcher(f.name, f.parentId) > 0;
+      const folders = build(f.id, all || hit);
+      return { f, hit, folders, inner: folders.some((k) => k.hit || k.inner), show: all || hit || folders.some((k) => k.show) };
+    }).filter((k) => k.show);
+    const root = build(null, !matcher);
+    const isOpen = (k) => (matcher ? inSearch.get(k.f.id) ?? k.inner : open.has(k.f.id));
+    const set = (id, v) => { if (matcher) inSearch.set(id, v); else if (v) open.add(id); else for (const d of [id, ...descIds(id)]) open.delete(d); };
+    const setAll = (v) => { const walk = (a) => a.forEach((k) => { set(k.f.id, v); walk(k.folders); }); walk(root); render(); };
+    const rowEl = (id, name, ic, kids, op, count) => {
+      const pick = () => { if (kids && (selected === id || !op)) set(id, !op); selected = id; render(); };
+      return h('div', { class: 'picker-folder' + (selected === id ? ' sel' : ''), role: 'button', tabindex: 0, 'data-id': id || 'root', 'aria-pressed': String(selected === id), onclick: pick, onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); pick(); list.querySelector('.picker-folder.sel')?.focus(); } } },
+        kids ? h('button', { class: 'twisty', type: 'button', 'aria-expanded': String(op), 'aria-label': op ? tr('סגור תיקייה') : tr('פתח תיקייה'), onclick: (e) => { e.stopPropagation(); set(id, !op); render(); } }, icon(op ? 'chevD' : CHEV_FWD, 18)) : h('span', { class: 'twisty' }),
+        icon(ic, 18), h('span', { class: 'nm' }, name), selected === id ? icon('check', 18) : null, count ? h('small', {}, String(count)) : null);
     };
-    row(null, dn(S.P.project.name) + tr(' (שורש)'), 0, false);
-    const walk = (pid, depth) => {
-      for (const f of S.childFolders(pid)) {
-        if (exclude.has(f.id)) continue;
-        const has = S.childFolders(f.id).some((c) => !exclude.has(c.id));
-        row(f.id, dn(f.name), depth, has);
-        if (has && expanded.has(f.id)) walk(f.id, depth + 1);
+    const draw = (nodes, depth, parent, col) => {
+      for (const k of nodes) {
+        const op = !!k.folders.length && isOpen(k), cc = !colors ? null : depth === 0 ? FC.rootColor(k.f.id) : col;
+        const grp = h('div', { class: 'pk-grp' + (op ? ' open' : '') + (colors ? ' tinted' : ''), style: cc ? FC.levelVars(cc, depth) : '' },
+          rowEl(k.f.id, dn(k.f.name), 'folder', k.folders.length > 0, op, S.descend(k.f.id).plans.length));
+        parent.append(grp);
+        if (op) { const body = h('div', { class: 'pk-body' }); grp.append(body); draw(k.folders, depth + 1, body, cc); }
       }
     };
-    walk(null, 1);
+    list.replaceChildren(pickTools(setAll, render), rowEl(null, dn(S.P.project.name) + tr(' (שורש)'), 'home', false, false, 0));
+    draw(root, 0, list, null);
+    if (matcher && !root.length) list.append(h('p', { class: 'empty-sm' }, tr('לא נמצאו תיקיות')));
+    dest.replaceChildren(tr('נבחר: '), h('b', {}, S.pathText(selected)));
+    list.scrollTop = keepTop;
   }
+  q.addEventListener('input', () => { inSearch = new Map(); render(); });
   render();
   const m = openModal({
-    title, body: list,
+    title, body: h('div', {}, q, list, dest), className: 'pick-folder',
     buttons: [{ text: tr('ביטול'), value: null }, { text: okText, kind: 'primary', onClick: (mm) => { mm.close({ id: selected }); return false; } }],
   });
+  if (selected) setTimeout(() => list.querySelector('.picker-folder.sel')?.scrollIntoView({ block: 'center' }), 80);
   return m.promise.then((v) => v || null);
+}
+// סרגל משותף לשני הבוררים: פתח/סגור הכל וצבעי תיקיות
+function pickTools(setAll, render) {
+  const colCb = h('input', { type: 'checkbox', checked: FC.fcol().pick, onchange: () => { FC.setFcol({ pick: colCb.checked }); render(); } });
+  return h('div', { class: 'picker-tools' },
+    h('button', { class: 'btn sm', type: 'button', onclick: () => setAll(true) }, tr('פתח הכל')),
+    h('button', { class: 'btn sm', type: 'button', onclick: () => setAll(false) }, tr('סגור הכל')),
+    h('label', { class: 'check pk-colck' }, colCb, tr('צבעי תיקיות')),
+    h('button', { class: 'icon-btn sm', type: 'button', title: tr('שינוי הצבעים'), 'aria-label': tr('שינוי הצבעים'), onclick: () => FC.colorsDialog(render) }, icon('droplet', 18)));
 }
 
 // ---------- בורר תוכנית ----------
@@ -317,12 +342,7 @@ export function planPicker({ title = tr('בחר תוכנית'), excludeIds = new
           colors ? FC.strip(p.folderId) : null, icon(p.id === currentId ? 'check' : 'file', 18), h('span', { class: 'col' }, h('b', {}, dn(p.name)), filtering ? h('small', {}, S.planPathText(p)) : null)));
       }
     };
-    const colCb = h('input', { type: 'checkbox', checked: colors, onchange: () => { FC.setFcol({ pick: colCb.checked }); render(); } });
-    list.append(h('div', { class: 'picker-tools' },
-      h('button', { class: 'btn sm', type: 'button', onclick: () => setAll(true) }, tr('פתח הכל')),
-      h('button', { class: 'btn sm', type: 'button', onclick: () => setAll(false) }, tr('סגור הכל')),
-      h('label', { class: 'check pk-colck' }, colCb, tr('צבעי תיקיות')),
-      h('button', { class: 'icon-btn sm', type: 'button', title: tr('שינוי הצבעים'), 'aria-label': tr('שינוי הצבעים'), onclick: () => FC.colorsDialog(render) }, icon('droplet', 18))));
+    list.append(pickTools(setAll, render));
     draw(root, 0, list, null);
     if (shown > LIMIT) list.append(h('p', { class: 'empty-sm' }, tr('מוצגות {0} תוצאות ראשונות. צמצמו בחיפוש או בתיקייה.', LIMIT)));
   }

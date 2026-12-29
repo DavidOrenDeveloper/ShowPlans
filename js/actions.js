@@ -111,6 +111,20 @@ export async function renamePlanDialog(id) {
   if (v) await S.renamePlan(id, v);
 }
 
+// תוכנית שהיא עותק: שאר הגרסאות שנשארו במקור. נפתחות משם, בלי להעתיק את הקבצים
+function originRows(planId, close, onCompare) {
+  return S.originVersions(planId).map(({ plan: sp, vers }) => h('div', { class: 'ver-origin' },
+    h('div', { class: 'vo-head' }, icon('folder', 18),
+      h('div', { class: 'col' }, h('b', {}, tr('גרסאות נוספות בתוכנית המקור')), h('small', { dir: 'auto' }, `${S.planPathText(sp)} › ${dn(sp.name)}`)),
+      h('button', { class: 'btn sm', onclick: () => { close(); nav('#/f/' + (sp.folderId || '')); } }, tr('עבור לתיקייה'))),
+    ...vers.map((v) => h('div', { class: 'ver-row' },
+      h('div', { class: 'ver-main' }, h('b', {}, `V${S.verNo(v)} – ${fmtDate(v.date)}`, v.id === sp.currentVersionId ? h('span', { class: 'chip' }, tr('נוכחית במקור')) : null),
+        v.note ? h('div', { class: 'ver-note' }, v.note) : null, h('small', {}, tr('{0} עמ׳ · {1}', v.pageCount || '?', fmtSize(v.size)))),
+      h('div', { class: 'ver-actions' },
+        h('button', { class: 'btn sm', onclick: () => { close(); nav(`#/p/${sp.id}?v=${v.id}`); } }, tr('פתח')),
+        onCompare ? h('button', { class: 'btn sm', onclick: () => { close(); onCompare(v.id); } }, icon('compare', 16), tr('השווה')) : null)))));
+}
+
 // לחיצה על שם התוכנית בצפייה: השם המלא, המיקום וכל הגרסאות (פתיחה / השוואה), ושינוי שם
 export async function planTitleDialog(planId, { versionId, onCompare } = {}) {
   const p = S.P.plans.get(planId); if (!p) return;
@@ -129,7 +143,7 @@ export async function planTitleDialog(planId, { versionId, onCompare } = {}) {
     dn(p.name) !== p.name ? h('small', { class: 'hint', dir: 'auto' }, p.name) : null,
     h('small', { class: 'hint' }, S.planPathText(p)),
     vs.length ? h('b', {}, tr('גרסאות ({0}) – V1 היא הישנה ביותר', vs.length)) : null,
-    h('div', { class: 'ver-list' }, ...rows));
+    h('div', { class: 'ver-list' }, ...rows, ...originRows(planId, () => m.close(), onCompare)));
   m = UI.openModal({ title: tr('פרטי התוכנית'), body, wide: true, buttons: [{ text: tr('סגור'), value: false }, ...(canEditPlan(planId) || S.hooks.personal() ? [{ text: tr('שנה שם'), icon: 'edit', value: 'rename' }] : [])] });
   if ((await m.promise) === 'rename') await renamePlanDialog(planId);
 }
@@ -334,6 +348,7 @@ export async function versionsDialog(planId, { onChange } = {}) {
             },
           }, tr('מחק')))));
     });
+    list.append(...originRows(planId, () => m.close(), (vid) => nav(`#/p/${planId}?v=${plan.currentVersionId}&cmp=${vid}`)));
   }
   render();
   m = UI.openModal({

@@ -84,7 +84,8 @@ export async function importFlow() {
     const mp = (map, id) => { if (!add) return id; if (!map.has(id)) map.set(id, uid()); return map.get(id); };
     if (!add) { await db.clearAll(); PC.clear(); }
     const folders = data.folders.map((f) => ({ ...f, id: mp(maps.f, f.id), parentId: f.parentId ? mp(maps.f, f.parentId) : null }));
-    const plans = data.plans.map((p) => ({ ...p, id: mp(maps.p, p.id), folderId: p.folderId ? mp(maps.f, p.folderId) : null, currentVersionId: mp(maps.v, p.currentVersionId) }));
+    const has = new Set(data.versions.map((v) => v.id));
+    const plans = data.plans.map((p) => ({ ...p, id: mp(maps.p, p.id), folderId: p.folderId ? mp(maps.f, p.folderId) : null, currentVersionId: mp(maps.v, p.currentVersionId), copyOf: p.copyOf && has.has(p.copyOf.verId) ? { ...p.copyOf, planId: mp(maps.p, p.copyOf.planId), verId: mp(maps.v, p.copyOf.verId) } : p.copyOf }));
     await db.putMany('folders', folders);
     await db.putMany('plans', plans);
     if (!add && data.project) await db.put('projects', data.project);

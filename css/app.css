@@ -105,7 +105,7 @@ button.twisty:hover { background: rgba(0,0,0,.08); }
 .ver-row { display: flex; justify-content: space-between; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r); margin-bottom: 8px; flex-wrap: wrap; }
 .ver-row.cur { border-color: var(--amber-d); background: #fffaf0; }
 .ver-note { font-size: 14px; }
-.ver-main small { color: var(--muted); }
+.ver-main small { display: block; color: var(--muted); }
 .ver-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 
 /* ---------- מסך הקבצים ---------- */
@@ -1007,3 +1007,23 @@ body.sync-bar-on .fab { bottom: calc(16px + var(--safe-b)); }
 .fc-range input { width: 100%; min-width: 0; padding: 0; }
 .fc-demo { border: 1px solid var(--line); border-radius: 8px; padding: 6px; }
 .fc-lvl { background: var(--fb); color: var(--fi); border-inline-start: 6px solid var(--fr); padding: 5px 10px; margin-bottom: 3px; }
+
+/* בורר תיקייה: התיקייה שנבחרה והיעד */
+.picker-folder.sel { box-shadow: inset 0 0 0 3px var(--amber-d); font-weight: 800; }
+.picker-dest { margin-top: 10px; overflow-wrap: anywhere; }
+
+/* סרגל העתקה והדבקה */
+.clipbar { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: #fff6e0; border-bottom: 1px solid var(--amber-d); }
+.clipbar .col { flex: 1; min-width: 0; }
+.clipbar b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clipbar small { color: var(--muted); }
+.clipbar .btn { flex: none; }
+
+/* עותק של תוכנית: גרסאות שנשארו במקור */
+.org-tag { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; margin-top: 4px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 12px; background: #f3f5f7; font-size: 12px; text-align: start; position: relative; z-index: 2; }
+.org-tag.newer { background: #fff1d6; border-color: var(--amber-d); }
+.org-tag svg { flex: none; }
+.ver-origin { margin-top: 14px; }
+.vo-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.vo-head .col { flex: 1; min-width: 0; }
+.vo-head small { display: block; color: var(--muted); overflow-wrap: anywhere; }

@@ -29,6 +29,8 @@ const st = {
   open: getOpen(), // תיקיות שנפתחו במקום (בתצוגה החיצונית)
 };
 let el = {};
+let clip = null; // לוח העתקה פנימי: { plans, folders, cut, bar }. bar = הסרגל מוצג; אחרי הדבקה הוא נסגר ואפשר להדביק שוב
+let pasting = false;
 const COARSE = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches && 'ontouchstart' in window;
 const credit = () => h('div', { class: 'page-credit' }, tr('נוצר על ידי דוד אורן'));
 let carry = null; // מצב "נושאים" תוכניות במגע: { keys, id, x, y, ghost, bar, over, second }
@@ -67,9 +69,10 @@ export function mountBrowser(root) {
   el.main = h('main', { class: 'main' });
   el.top = h('header', { class: 'topbar' });
   el.selbar = h('div', { class: 'selbar hidden' });
+  el.clipbar = h('div', { class: 'clipbar hidden' });
   el.content = h('div', { class: 'content' });
   el.fab = h('button', { class: 'fab', 'aria-label': tr('הוסף'), onclick: (e) => addMenu(e.currentTarget) }, icon('plus', 26));
-  el.main.append(el.top, el.selbar, el.content);
+  el.main.append(el.top, el.selbar, el.clipbar, el.content);
   el.shell.append(el.sidebar, el.backdrop, el.main, el.fab);
   root.append(el.shell);
   buildTop();
@@ -97,7 +100,8 @@ export function mountBrowser(root) {
   });
   document.addEventListener('keydown', (e) => {
     if (document.querySelector('.viewer') || document.querySelector('.modal-back')) return;
-    if (e.key === 'Escape' && (st.selMode || st.sel.size)) clearSel();
+    if (e.key === 'Escape') { if (st.selMode || st.sel.size) clearSel(); else if (clip?.bar) closeClip(); return; }
+    clipKeys(e);
   });
   renderAll();
 }
@@ -175,6 +179,7 @@ function addMenu(anchor) {
   const fid = st.mode === 'folder' ? st.folderId : null;
   const up = canEditHere(fid);
   UI.menu(anchor, [
+    ...pasteItem(fid),
     ...(up ? [
       { label: tr('העלאת PDF (אחד או כמה)'), icon: 'upload', onClick: () => A.uploadInto(fid) },
       { label: tr('העלאת תיקייה שלמה (עם תתי-תיקיות)'), icon: 'folderPlus', onClick: () => FI.uploadFolderFlow(fid) },
@@ -209,7 +214,7 @@ function renderAll0() {
   el.viewBtn.replaceChildren(icon(st.view === 'grid' ? 'list' : 'grid'));
   el.viewBtn.title = st.view === 'grid' ? tr('תצוגת רשימה') : tr('תצוגת רשת');
   renderSidebar();
-  renderSelbar();
+  renderSelbar(); renderClip();
   if (st.mode === 'folder') renderFolder();
   else if (st.mode === 'search') renderSearch();
   else if (st.mode === 'storage') renderStorage();
@@ -324,6 +329,7 @@ function renderSelbar() {
     h('span', { class: 'sp' }),
     h('button', { class: 'btn sm', onclick: selectAll }, tr('בחר הכל')),
     h('button', { class: 'btn sm', onclick: async () => { if (await A.moveDialog(o, st.folderId)) clearSel(); } }, icon('move', 16), tr('העבר')),
+    o.plans.length ? h('button', { class: 'btn sm', onclick: () => setClip(o, false) }, icon('copy', 16), tr('העתק')) : null,
     h('button', { class: 'btn sm', onclick: () => B.downloadItems(o) }, icon('download', 16), tr('הורד')),
     isCloud() ? h('button', { class: 'btn sm', onclick: () => { downloadForOffline(o); clearSel(); } }, icon('cloud', 16), tr('למכשיר')) : null,
     isCloud() ? h('button', { class: 'btn sm', onclick: () => { removeFromDevice(o); clearSel(); } }, icon('trash', 16), tr('הסר מהמכשיר')) : null,
@@ -358,10 +364,64 @@ async function batchRename(o) {
   clearSel();
 }
 
+// ---------- העתקה, גזירה והדבקה ----------
+function clipName() {
+  const n = clip.plans.length + clip.folders.length;
+  return n > 1 ? tr('{0} פריטים', n) : dn((clip.plans.length ? S.P.plans.get(clip.plans[0]) : S.P.folders.get(clip.folders[0]))?.name || '');
+}
+function setClip(o, cut) {
+  if (!cut && !o.plans.length) { UI.toast(tr('אפשר להעתיק תוכניות. תיקיות אפשר להעביר'), { type: 'error' }); return; }
+  if (!cut && o.folders.length) UI.toast(tr('התוכניות שנבחרו הועתקו, בלי התיקיות'));
+  clip = { plans: [...o.plans], folders: cut ? [...o.folders] : [], cut, bar: true };
+  clearSel();
+}
+function closeClip() { clip = null; renderClip(); }
+const pasteItem = (fid) => (clip && (clip.cut || canEditHere(fid)) ? [{ label: tr('הדבק כאן: {0}', clipName()), icon: 'copy', onClick: () => pasteClip(fid) }] : []);
+function renderClip() {
+  el.clipbar.classList.toggle('hidden', !clip?.bar);
+  if (!clip?.bar) return;
+  const here = st.mode === 'folder';
+  el.clipbar.replaceChildren(icon(clip.cut ? 'move' : 'copy', 18),
+    h('div', { class: 'col' }, h('b', { dir: 'auto' }, (clip.cut ? tr('נגזר: ') : tr('הועתק: ')) + clipName()), h('small', {}, tr('היכנסו לתיקיית היעד ולחצו "הדבק כאן" (או Ctrl+V)'))),
+    h('button', { class: 'btn sm primary', disabled: !here, onclick: () => pasteClip(st.folderId) }, tr('הדבק כאן')),
+    h('button', { class: 'icon-btn', 'aria-label': tr('ביטול'), title: tr('ביטול'), onclick: closeClip }, icon('x')));
+}
+async function pasteClip(fid) {
+  if (!clip || pasting) return;
+  const c = clip, plans = c.plans.filter((id) => S.P.plans.has(id)), folders = c.folders.filter((id) => S.P.folders.has(id));
+  if (!plans.length && !folders.length) { UI.toast(tr('הפריט שהועתק כבר לא קיים'), { type: 'error' }); closeClip(); return; }
+  if (!c.cut && !canEditHere(fid)) { UI.toast(tr('אין לך הרשאת עריכה בתיקייה הזו'), { type: 'error' }); return; }
+  const where = dn(fid ? S.P.folders.get(fid)?.name : S.P.project.name);
+  pasting = true;
+  try {
+    if (c.cut) { await S.moveItems({ plans, folders }, fid); clip = null; }
+    else { for (const id of plans) await S.duplicatePlan(id, fid || null); c.bar = false; }
+    UI.toast(c.cut ? tr('הועבר אל "{0}"', where) : tr('הודבק ב"{0}"', where));
+  } catch (e) { UI.toast(e.message, { type: 'error' }); }
+  finally { pasting = false; renderClip(); }
+}
+// Ctrl+C / Ctrl+X על הפריטים שנבחרו (או על הפריט שמתחת לעכבר), Ctrl+V בתיקייה הפתוחה. לפי e.code, כדי שיעבוד גם במקלדת עברית
+function clipKeys(e) {
+  if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.repeat || !['KeyC', 'KeyX', 'KeyV'].includes(e.code)) return;
+  if (e.target.closest?.('input, textarea, select, [contenteditable]')) return;
+  if (e.code === 'KeyV') {
+    if (!clip) return;
+    e.preventDefault();
+    if (st.mode === 'folder') pasteClip(st.folderId); else UI.toast(tr('היכנסו לתיקייה כדי להדביק'));
+    return;
+  }
+  if (String(getSelection?.() || '')) return; // טקסט מסומן: העתקה רגילה של הדפדפן
+  const k = st.sel.size ? null : ([...el.content.querySelectorAll('[data-key]:hover')].pop() || document.activeElement?.closest?.('[data-key]'))?.dataset.key;
+  const o = k ? { folders: k[0] === 'f' ? [k.slice(2)] : [], plans: k[0] === 'p' ? [k.slice(2)] : [] } : selObj();
+  if (!o.folders.length && !o.plans.length) return;
+  e.preventDefault(); setClip(o, e.code === 'KeyX');
+}
+
 // ---------- תפריטי פריטים ----------
 function folderMenu(id, anchor) {
   UI.menu(anchor, [
     { label: tr('פתח'), icon: 'folder', onClick: () => { location.hash = '#/f/' + id; } },
+    ...pasteItem(id),
     { label: tr('תת-תיקייה חדשה'), icon: 'folderPlus', onClick: () => { st.expanded.add(id); saveExpanded(); A.newFolderDialog(id); } },
     ...(canEditHere(id) ? [
       { label: tr('העלאת PDF לכאן'), icon: 'upload', onClick: () => A.uploadInto(id) },
@@ -383,7 +443,8 @@ function planMenu(id, anchor) {
     { label: tr('פתח'), icon: 'file', onClick: () => { location.hash = '#/p/' + id; } },
     { label: personal() ? tr('שנה שם (רק אצלי)') : tr('שנה שם'), icon: 'edit', onClick: () => A.renamePlanDialog(id) },
     { label: tr('העבר…'), icon: 'move', onClick: () => A.moveDialog({ folders: [], plans: [id] }, p.folderId) },
-    ...(canEditHere(p.folderId) ? [{ label: tr('שכפל'), icon: 'copy', onClick: async () => { try { await S.duplicatePlan(id); UI.toast(tr('הועתק')); } catch (e) { UI.toast(e.message, { type: 'error' }); } } }] : []),
+    { label: tr('העתק'), icon: 'copy', onClick: () => setClip({ folders: [], plans: [id] }, false) },
+    ...(canEditHere(p.folderId) ? [{ label: tr('שכפל כאן'), icon: 'copy', onClick: async () => { try { await S.duplicatePlan(id); UI.toast(tr('הועתק')); } catch (e) { UI.toast(e.message, { type: 'error' }); } } }] : []),
     { label: tr('גרסאות'), icon: 'clock', onClick: () => A.versionsDialog(id) },
     ...(needsDownload(p) ? [{ label: tr('שמור במכשיר (לעבודה בלי קליטה)'), icon: 'cloud', onClick: () => downloadForOffline({ folders: [], plans: [id] }) }] : []),
     ...(isCloud() && isLocal(p.currentVersionId) && S.curVer(p)?.driveId ? [{ label: tr('הסר מהמכשיר (נשאר בענן)'), icon: 'trash', onClick: () => removeFromDevice({ folders: [], plans: [id] }) }] : []),
@@ -627,7 +688,7 @@ function inlineBlock(fid, depth = 0) {
     box.append(h('div', { class: 'inl-row plan' + (st.sel.has(pk) ? ' selected' : ''), 'data-key': pk, onclick: (e) => { if (st.selMode || e.ctrlKey || e.metaKey || e.shiftKey) toggleSel(pk); else openPlan(p); } },
       inlChk(pk),
       h('span', { class: 'twisty' }), icon('file', 18), h('span', { class: 'nm', title: p.name, onclick: (e) => { e.stopPropagation(); e.currentTarget.classList.toggle('open'); } }, dn(p.name)), cloudBadge(p),
-      h('small', {}, interleave([v?.pageCount ? tr('{0} עמ׳', v.pageCount) : null, fmtSize(v?.size)].filter(Boolean))),
+      h('small', {}, interleave([v?.pageCount ? tr('{0} עמ׳', v.pageCount) : null, fmtSize(v?.size), S.verBase(p.id) ? 'V' + S.verNo(v) : null].filter(Boolean))),
       h('button', { class: 'icon-btn sm', 'aria-label': tr('עוד'), onclick: (e) => { e.stopPropagation(); planMenu(p.id, e.currentTarget); } }, icon('more', 16))));
   }
   if (!box.childNodes.length) box.append(h('div', { class: 'inl-empty' }, tr('התיקייה ריקה')));
@@ -672,7 +733,15 @@ function verFull(p) {
   const vs = [...S.versionsOf(p.id)].sort((a, b) => S.verNo(b) - S.verNo(a));
   return h('div', { class: 'ver-full', onclick: (e) => e.stopPropagation() }, ...vs.map((v) => h('button', {
     class: 'vf-row' + (v.id === p.currentVersionId ? ' cur' : ''), onclick: (e) => { e.stopPropagation(); openPlan(p, '?v=' + v.id); },
-  }, h('b', {}, 'V' + S.verNo(v)), ' ', fmtDate(v.date), v.id === p.currentVersionId ? h('span', { class: 'chip' }, tr('נוכחית')) : null, v.note ? h('small', {}, ' · ' + v.note) : null)));
+  }, h('b', {}, 'V' + S.verNo(v)), ' ', fmtDate(v.date), v.id === p.currentVersionId ? h('span', { class: 'chip' }, tr('נוכחית')) : null, v.note ? h('small', {}, ' · ' + v.note) : null)),
+  ...S.originVersions(p.id).flatMap((g) => g.vers.map((v) => h('button', { class: 'vf-row', onclick: (e) => { e.stopPropagation(); openPlan(g.plan, '?v=' + v.id); } }, h('b', {}, 'V' + S.verNo(v)), ' ', fmtDate(v.date), h('small', {}, ' · ' + tr('במקור: {0}', dn(g.plan.name)))))));
+}
+// תוכנית שהועתקה: כמה גרסאות קודמות יש במקור, והאם יש שם גרסה חדשה יותר. לחיצה פותחת את רשימת הגרסאות
+function originTag(p) {
+  const vs = S.originVersions(p.id).flatMap((g) => g.vers); if (!vs.length) return null;
+  const mine = S.verNo(S.curVer(p)), old = vs.filter((v) => S.verNo(v) < mine).length, top = Math.max(...vs.map((v) => S.verNo(v)));
+  const text = [old === 1 ? tr('גרסה קודמת אחת במקור') : old ? tr('{0} גרסאות קודמות במקור', old) : null, top > mine ? tr('יש במקור גרסה חדשה יותר (V{0})', top) : null].filter(Boolean).join(' · ');
+  return text ? h('button', { class: 'org-tag' + (top > mine ? ' newer' : ''), type: 'button', onclick: (e) => { e.stopPropagation(); A.versionsDialog(p.id); } }, icon('clock', 14), h('span', {}, text)) : null;
 }
 
 function planCard(p, extra) {
@@ -684,8 +753,8 @@ function planCard(p, extra) {
   card.append(
     h('div', { class: 'thumb' }, v?.broken ? h('div', { class: 'thumb-warn' }, icon('alert', 28), h('small', {}, tr('לא ניתן להציג'))) : icon('file', 32), img, cloudBadge(p)),
     h('div', { class: 'meta' },
-      h('div', { class: 'name', title: p.name, onclick: (e) => { if (st.selMode || carry) return; e.stopPropagation(); const on = e.currentTarget.classList.toggle('open'); card.classList.toggle('nm-open', on); card.querySelector('.ver-full')?.remove(); if (on && nver > 1) e.currentTarget.parentNode.append(verFull(p)); } }, dn(p.name)), ovTags(p),
-      h('div', { class: 'sub' }, interleave([v?.pageCount ? tr('{0} עמ׳', v.pageCount) : null, fmtSize(v?.size), nver > 1 ? tr('V{0} ({1} גרסאות)', S.verNo(v), nver) : null].filter(Boolean))),
+      h('div', { class: 'name', title: p.name, onclick: (e) => { if (st.selMode || carry) return; e.stopPropagation(); const on = e.currentTarget.classList.toggle('open'); card.classList.toggle('nm-open', on); card.querySelector('.ver-full')?.remove(); if (on && (nver > 1 || S.originVersions(p.id).length)) e.currentTarget.parentNode.append(verFull(p)); } }, dn(p.name)), ovTags(p),
+      h('div', { class: 'sub' }, interleave([v?.pageCount ? tr('{0} עמ׳', v.pageCount) : null, fmtSize(v?.size), nver > 1 ? tr('V{0} ({1} גרסאות)', S.verNo(v), nver) : S.verBase(p.id) ? 'V' + S.verNo(v) : null].filter(Boolean))), originTag(p),
       extra ? h('div', { class: 'sub path' }, extra) : null),
     h('button', { class: 'icon-btn more', 'aria-label': tr('עוד'), onclick: (e) => { e.stopPropagation(); planMenu(p.id, e.currentTarget); } }, icon('more')));
   if (v) io.observe(img);

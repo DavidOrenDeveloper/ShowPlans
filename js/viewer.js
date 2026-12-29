@@ -399,7 +399,7 @@ class Viewer {
     const isCur = v && this.plan.currentVersionId === v.id;
     this.titleEl.replaceChildren(
       h('b', { title: this.plan.name }, dn(this.plan.name), h('span', { class: 'ted' }, icon(this.host ? 'swap' : 'edit', 13))),
-      h('small', {}, [v && vs.length > 1 ? `V${S.verNo(v)}/${vs.length} · ${fmtDate(v.date)}` : null, v && !isCur ? tr('גרסה ישנה') : null].filter(Boolean).join(' · ') || S.planPathText(this.plan)));
+      h('small', {}, [v && vs.length + S.verBase(this.planId) > 1 ? `V${S.verNo(v)}/${vs.length + S.verBase(this.planId)} · ${fmtDate(v.date)}` : null, v && !isCur ? tr('גרסה ישנה') : null].filter(Boolean).join(' · ') || S.planPathText(this.plan)));
     this.titleEl.classList.toggle('old', !!(v && !isCur));
   }
   afterVersionsChange() {

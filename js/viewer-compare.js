@@ -45,7 +45,7 @@ export function installCompare(V) {
       const setVersion = (vid) => { const v = S.P.versions.get(vid); if (!v) return; selPlan = v.planId; syncPlanBtn(); fillVers(vid); };
       syncPlanBtn(); fillVers();
       const other = this.defaultCmpVersion();
-      if (other) verSel.value = other.id;
+      if (other) setVersion(other.id);
       const pageIn = h('input', { type: 'number', min: 1, value: this.pageNum, inputMode: 'numeric', class: 'num' });
       this.cmpSet = this.cmpSet || cmpDefaults();
       this.cmpWho = this.cmpWho || 'B'; this.cmpTgt = 'g'; this.alignDrag = false;
@@ -381,7 +381,10 @@ export function installCompare(V) {
     // ברירת מחדל להשוואה: פתוחה הנוכחית → הגרסה הקודמת לה; פתוחה גרסה ישנה → הנוכחית
     defaultCmpVersion() {
       const vs = S.versionsOf(this.planId).filter((v) => v.id !== this.version?.id);
-      if (!vs.length) return null;
+      if (!vs.length) { // עותק עם גרסה אחת: הגרסה הקודמת נמצאת בתוכנית המקור
+        const src = S.originVersions(this.planId).flatMap((g) => g.vers), my = S.verNo(this.version);
+        return src.filter((v) => S.verNo(v) < my)[0] || src[0] || null;
+      }
       const cur = S.P.versions.get(this.plan?.currentVersionId);
       if (cur && cur.id !== this.version?.id) return cur;
       const mine = S.verNo(this.version);

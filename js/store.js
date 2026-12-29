@@ -20,7 +20,7 @@ export const P = {
 };
 // R = המבנה המשותף כפי שהוא בענן/במכשיר (לעולם לא משתנה בגלל שכבה אישית). P = מה שהמשתמש רואה (אחרי שכבה אישית).
 export const R = { folders: new Map(), plans: new Map() };
-let kids = new Map(), plansBy = new Map(), versBy = new Map();
+let kids = new Map(), plansBy = new Map(), versBy = new Map(), hashBy = new Map(), originCache = new Map();
 let viewAs = null; // צפייה כעובד (מנהל): { userId, rows: Map, allow: { folders:Set, plans:Set } }
 
 // חיבורים לשכבת הענן (cloud-sync.js). במצב מקומי הכול no-op.
@@ -63,7 +63,7 @@ OVR.OV.onLocalChange = () => { emit(); };
 export const overrideDirty = () => OVR.dirtyCount();
 
 function reindex() {
-  kids = new Map(); plansBy = new Map(); versBy = new Map();
+  kids = new Map(); plansBy = new Map(); versBy = new Map(); hashBy = new Map(); originCache = new Map();
   for (const f of P.folders.values()) {
     const k = f.parentId || null;
     if (!kids.has(k)) kids.set(k, []);
@@ -77,6 +77,7 @@ function reindex() {
   for (const v of P.versions.values()) {
     if (!versBy.has(v.planId)) versBy.set(v.planId, []);
     versBy.get(v.planId).push(v);
+    if (v.hash) { if (!hashBy.has(v.hash)) hashBy.set(v.hash, []); hashBy.get(v.hash).push(v); }
   }
   for (const [pk, a] of kids.entries()) sortFolders(a, pk);
   for (const a of plansBy.values()) sortPlans(a);
@@ -144,18 +145,49 @@ export const plansIn = (id) => plansBy.get(id || null) || [];
 export const versionsOf = (planId) => versBy.get(planId) || [];
 export const curVer = (plan) => (plan ? P.versions.get(plan.currentVersionId) : null);
 // מספר הגרסה המוצג: לפי הסדר הכרונולוגי (תאריך הגרסה, ואז סדר ההעלאה) – V1 הישנה ביותר, המספר הגבוה החדשה ביותר
+// בעותק של תוכנית המספור ממשיך את המקור: עותק של V2 נשאר V2
+const ascOf = (planId) => [...versionsOf(planId)].sort((x, y) => String(x.date || '').localeCompare(String(y.date || '')) || (x.number || 0) - (y.number || 0));
+const ownNo = (v) => { const i = ascOf(v.planId).findIndex((x) => x.id === v.id); return i < 0 ? v.number || 1 : i + 1; };
 export function verNo(v) {
   if (!v) return '?';
-  const vs = versionsOf(v.planId);
-  if (!vs.length) return v.number || 1;
-  const asc = [...vs].sort((x, y) => String(x.date || '').localeCompare(String(y.date || '')) || (x.number || 0) - (y.number || 0));
-  const i = asc.findIndex((x) => x.id === v.id);
-  return i < 0 ? v.number || 1 : i + 1;
+  return ownNo(v) + verBase(v.planId);
 }
+export const verBase = (planId) => (originOf(planId)?.no || 1) - 1;
+// מאיפה הועתקה התוכנית: { plan, ver, no } או null. plan/ver = null כשהמקור נמחק או שאין אליו הרשאה.
+// לעותקים שנוצרו לפני שהקישור נשמר (copyOf): זיהוי לפי קובץ זהה שהוא גרסה 2 ומעלה בתוכנית אחרת.
+export function originOf(planId) {
+  if (originCache.has(planId)) return originCache.get(planId);
+  originCache.set(planId, null); // הגנה ממעגל
+  const c = P.plans.get(planId)?.copyOf;
+  let r = null;
+  if (c) {
+    const plan = P.plans.get(c.planId), ver = plan && P.versions.get(c.verId);
+    r = ver && ver.planId === plan.id ? { plan, ver, no: verNo(ver) } : { plan: null, ver: null, no: c.no || 1 };
+  } else {
+    const first = ascOf(planId)[0];
+    const hit = (first?.hash && hashBy.get(first.hash) || []).filter((v) => v.planId !== planId && P.plans.has(v.planId) && ownNo(v) > 1).sort((a, b) => ownNo(b) - ownNo(a))[0];
+    if (hit) r = { plan: P.plans.get(hit.planId), ver: hit, no: verNo(hit) };
+  }
+  originCache.set(planId, r);
+  return r;
+}
+// הגרסאות האחרות של התוכנית שנשארו במקור (בלי העתקת קבצים): [{ plan, vers }], החדשה ראשונה
+export function originVersions(planId) {
+  const out = [], seen = new Set([planId]);
+  let o = originOf(planId);
+  while (o && o.plan && !seen.has(o.plan.id)) {
+    seen.add(o.plan.id);
+    const { plan, ver } = o, vers = ascOf(plan.id).filter((v) => v.id !== ver.id).reverse();
+    if (vers.length) out.push({ plan, vers });
+    o = originOf(plan.id);
+  }
+  return out;
+}
+const inChain = (planId, srcId) => { const seen = new Set(); let o = originOf(planId); while (o?.plan && !seen.has(o.plan.id)) { if (o.plan.id === srcId) return true; seen.add(o.plan.id); o = originOf(o.plan.id); } return false; };
 // האם גרסה a ישנה יותר מגרסה b (לפי אותו סדר). לתוכניות שונות – לפי התאריך בלבד
 export function verOlder(a, b) {
   if (!a || !b) return true;
-  if (a.planId === b.planId) return verNo(a) < verNo(b);
+  if (a.planId === b.planId || inChain(a.planId, b.planId) || inChain(b.planId, a.planId)) return verNo(a) < verNo(b);
   return String(a.date || '') <= String(b.date || '');
 }
 
@@ -450,16 +482,25 @@ export async function deleteVersion(versionId) {
   await reload();
 }
 
-export async function duplicatePlan(planId) {
+// folderId: תיקיית היעד (לא הועבר = שכפול באותה תיקייה). מועתקת הגרסה הנוכחית בלבד, עם קישור למקור
+export async function duplicatePlan(planId, folderId) {
   const plan = P.plans.get(planId); if (!plan) return;
-  const rp = unwrap(plan);
-  hooks.guard('folder-in', [rp.folderId || null]);
+  const rp = unwrap(plan), here = folderId === undefined;
+  let real = here ? rp.folderId || null : folderId || null;
+  let place = here && (plan.folderId || null) !== real ? plan.folderId : null;
+  if (!here && hooks.personal() && isPersonalFolder(folderId)) { place = folderId; real = realFolder(folderId); }
+  hooks.guard('folder-in', [real]);
   const ver = curVer(plan); if (!ver) return;
+  const org = originOf(planId);
+  const copyOf = org && ownNo(ver) === 1 ? { planId: org.plan?.id || rp.copyOf?.planId, verId: org.ver?.id || rp.copyOf?.verId, no: org.no } : { planId, verId: ver.id, no: verNo(ver) };
+  const taken = new Set(plansIn(here ? plan.folderId : folderId).map((p) => p.name));
+  let name = plan.name;
+  while (taken.has(name)) name += tr(' (עותק)');
   const now = Date.now();
-  const np = { ...rp, id: uid(), name: plan.name + tr(' (עותק)'), createdAt: now, updatedAt: now, _d: 1, _s: 0, _srv: null };
-  const place = (plan.folderId || null) !== (rp.folderId || null) ? plan.folderId : null;
+  const np = { ...rp, id: uid(), folderId: real, copyOf, name, createdAt: now, updatedAt: now, _d: 1, _s: 0, _srv: null };
   const nv = { ...ver, id: uid(), planId: np.id, number: 1, createdAt: now, note: '', _d: 1, _up: 1, _s: 0, driveId: null };
   const srcBlob = await getFileBlob(ver.id);
+  if (!srcBlob) throw new Error(tr('ההעתקה לא בוצעה: הקובץ לא נמצא במכשיר ואי אפשר להוריד אותו כרגע'));
   np.currentVersionId = nv.id;
   const [file, thumb, mk, ms, ln, cal, tx] = await Promise.all([
     srcBlob ? { blob: srcBlob } : null, db.get('thumbs', ver.id),
