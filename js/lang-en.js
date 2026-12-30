@@ -1892,4 +1892,7 @@ export const EN = {
  "החזר את הגישה כמו שהייתה": "Restore access as it was",
  "להסיר את כל הגישה של {0}? הוא לא יראה אף תיקייה או תוכנית, גם לא חדשות. החשבון והסימונים שלו נשארים, וההרשאות נשמרות: אפשר להחזיר אותן בלחיצה, בדיוק כמו שהיו.": "Remove all access for {0}? They will not see any folder or plan, including new ones. Their account and markups are kept, and the permissions are saved: you can restore them with one click, exactly as they were.",
  "כל הגישה הוסרה ב-{0}, והעובד לא רואה כלום. למטה ההרשאות השמורות: אחרי ההחזרה הוא יראה {1} מתוך {2} תוכניות.": "All access was removed on {0}, and the worker sees nothing. Below are the saved permissions: after restoring they will see {1} of {2} plans.",
+ "הענן חסום זמנית (מכסת השימוש נגמרה). הכל נשמר במכשיר ויסונכרן כשהענן יחזור": "The cloud is temporarily blocked (usage quota reached). Everything is saved on this device and will sync when it is back",
+ "הענן חסום זמנית (מכסת השימוש נגמרה). אפשר יהיה להיכנס כשהוא יחזור. מה ששמור במכשיר לא נמחק.": "The cloud is temporarily blocked (usage quota reached). You can sign in when it is back. Nothing saved on this device was deleted.",
+ "ההתחברות פגה. סגרו ופתחו את האפליקציה כדי להיכנס שוב. השינויים שמורים במכשיר": "Your sign-in expired. Close and reopen the app to sign in again. Your changes are saved on this device",
 };

@@ -41,7 +41,7 @@ export function loginScreen() {
     const form = h('form', { class: 'login-card', onsubmit: async (e) => {
       e.preventDefault(); err.style.color = ''; err.textContent = ''; btn.disabled = true; btn.textContent = tr('נכנס…');
       try { await signIn(email.value, pass.value); box.remove(); resolve('cloud'); }
-      catch (ex) { err.textContent = /fetch|network/i.test(ex.message) ? tr('אין חיבור לשרת. בדקו אינטרנט ונסו שוב.') : ex.message; btn.disabled = false; btn.textContent = tr('כניסה'); }
+      catch (ex) { err.textContent = cloud.blocked ? tr('הענן חסום זמנית (מכסת השימוש נגמרה). אפשר יהיה להיכנס כשהוא יחזור. מה ששמור במכשיר לא נמחק.') : /fetch|network/i.test(ex.message) ? tr('אין חיבור לשרת. בדקו אינטרנט ונסו שוב.') : ex.message; btn.disabled = false; btn.textContent = tr('כניסה'); }
     } },
     h('button', { class: 'btn sm lang-login', type: 'button', onclick: toggleLang }, icon('globe', 16), langButtonLabel()),
     h('div', { class: 'logo big' }, icon('layers', 30)),

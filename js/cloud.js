@@ -20,6 +20,7 @@ export const cloud = {
   grants: [],           // ההרשאות שלי (לעובד)
   recovery: false,      // נכנסו דרך קישור "שכחתי סיסמה"
   linkError: '',
+  blocked: false,       // הענן חסום בגלל מכסת השימוש (402)
 };
 // פתיחת האפליקציה אסור שתחכה לרשת: בלי קליטה (חניון / מרתף) ספריית ההתחברות מנסה לחדש את הכניסה שוב ושוב עד כחצי דקה,
 // ובקליטה חלשה בקשה יכולה "להיתקע" בלי סוף. לכן כל המתנה לשרת בזמן הפתיחה מוגבלת בזמן, ואחריה ממשיכים עם מה שנשמר במכשיר.
@@ -34,10 +35,29 @@ export const frozenUser = (u) => !!u && !!(u.removed_at || (u.blocked_at && u.ro
 export const isFrozen = () => cloud.mode === 'cloud' && frozenUser(cloud.profile);
 export const isCloud = () => cloud.mode === 'cloud';
 
+// כל הפניות לענן עוברות כאן:
+// 402 (המכסה נגמרה) = כמו "אין רשת". אחרת ספריית ההתחברות מוחקת את הכניסה והמשתמש ננעל מחוץ לנתונים.
+// בלי כניסה תקפה לא פונים לנתונים בכלל: פנייה אנונימית נדחית כ"אין הרשאה", וזה היה מוחק מהמכשיר שינויים שעוד לא נשלחו.
+export async function cloudFetch(input, init = {}) {
+  const url = String(input?.url || input);
+  if (cloud.mode === 'cloud' && url.includes('/rest/v1/') && !url.includes('/rpc/ping')) {
+    const auth = new Headers(init.headers || input?.headers).get('authorization') || '';
+    if (!auth || auth === 'Bearer ' + CLOUD.key) throw new TypeError('Failed to fetch (no session)');
+  }
+  const res = await fetch(input, init);
+  cloud.blocked = res.status === 402;
+  if (cloud.blocked) throw new TypeError('Failed to fetch (402)');
+  return res;
+}
+export const blockedText = () => tr('הענן חסום זמנית (מכסת השימוש נגמרה). הכל נשמר במכשיר ויסונכרן כשהענן יחזור');
+// הכניסה בוטלה לגמרי (ולא רק "אין רשת"): צריך להיכנס שוב
+export const signedOut = () => { try { return cloud.mode === 'cloud' && !localStorage.getItem('plans-auth'); } catch { return false; } };
+
 export function client() {
   if (!cloud.sb) {
     cloud.sb = createClient(CLOUD.url, CLOUD.key, {
       auth: { persistSession: true, autoRefreshToken: true, storageKey: 'plans-auth', detectSessionInUrl: false },
+      global: { fetch: cloudFetch },
       realtime: { params: { eventsPerSecond: 10 } },
     });
   }
@@ -191,13 +211,14 @@ export function levelOfPlan(id, plans, folders) {
 // ---------- קריאות לפונקציות השרת ----------
 export const fnUrl = (name) => `${CLOUD.url}/functions/v1/${name}`;
 export async function authHeaders(extra = {}) {
-  const { data: { session } } = await client().auth.getSession();
+  const { data: { session }, error } = await client().auth.getSession();
+  if (!session && netErr(error)) throw new TypeError('Failed to fetch');
   if (!session) throw new Error(tr('לא מחובר'));
   return { Authorization: `Bearer ${session.access_token}`, apikey: CLOUD.key, ...extra };
 }
 export async function callFn(name, body) {
   let res;
-  try { res = await fetch(fnUrl(name), { method: 'POST', headers: await authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) }); }
+  try { res = await cloudFetch(fnUrl(name), { method: 'POST', headers: await authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) }); }
   catch (e) { if (e && typeof e === 'object') { e.where = e.where || 'fn:' + name; e.fn = name; } diag.err('fn:' + name, e, { phase: 'network' }); throw e; }
   let j = null; try { j = await res.json(); } catch { /* ignore */ }
   if (!res.ok) {

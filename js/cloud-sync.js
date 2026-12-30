@@ -5,7 +5,7 @@ import * as db from './db.js';
 import * as PC from './pagecache.js';
 import * as S from './store.js';
 import * as UI from './ui.js';
-import { cloud, client, isCloud, isAdmin, levelOfFolder, levelOfPlan, callFn, authHeaders, fnUrl, loadGrants, fetchProfile, isFrozen } from './cloud.js';
+import { cloud, client, isCloud, isAdmin, levelOfFolder, levelOfPlan, callFn, authHeaders, fnUrl, loadGrants, fetchProfile, isFrozen, cloudFetch, blockedText, signedOut } from './cloud.js';
 import * as diag from './diag.js';
 import { createItemSync } from './item-sync.js';
 import * as OVR from './overrides.js';
@@ -18,6 +18,9 @@ export const onSyncStatus = (fn) => { subs.add(fn); return () => subs.delete(fn)
 export function syncStatus() {
   if (!isCloud()) return { kind: 'local', text: tr('מצב מקומי') };
   if (!navigator.onLine) return { kind: 'offline', text: tr('אין חיבור – השינויים יסונכרנו בהמשך') + (pendingCount() ? tr(' ({0} ממתינים)', pendingCount()) : '') };
+  const wait = () => (pendingCount() ? tr(' ({0} ממתינים)', pendingCount()) : '');
+  if (cloud.blocked) return { kind: 'offline', text: blockedText() + wait() };
+  if (st.err && signedOut()) return { kind: 'error', text: tr('ההתחברות פגה. סגרו ופתחו את האפליקציה כדי להיכנס שוב. השינויים שמורים במכשיר') + wait() };
   if (st.err) return { kind: 'error', text: tr('שגיאת סנכרון: ') + st.err };
   if (st.pushing || st.pulling) return { kind: 'busy', text: tr('מסנכרן…') };
   const n = pendingCount();
@@ -190,6 +193,7 @@ async function pushAll() {
   }
 }
 function friendly(e) {
+  if (cloud.blocked) return blockedText();
   const m = String(e?.message || e || '');
   const w = e?.where ? `[${diag.label(e.where)}] ` : '';
   if (/Failed to fetch|NetworkError|network/i.test(m)) return (w + tr('אין חיבור לשרת')).slice(0, 220);
@@ -627,7 +631,7 @@ async function remoteFile(versionId, opts = {}) {
     let last = Date.now();
     const watch = setInterval(() => { if (Date.now() - last > STALL_MS) { reason = 'stall'; ctrl.abort(); } }, 2000);
     try {
-      const res = await fetch(`${fnUrl('drive-download')}?v=${encodeURIComponent(versionId)}`, { headers: await authHeaders(), signal: ctrl.signal });
+      const res = await cloudFetch(`${fnUrl('drive-download')}?v=${encodeURIComponent(versionId)}`, { headers: await authHeaders(), signal: ctrl.signal });
       last = Date.now();
       if (!res.ok) {
         let j = null; try { j = await res.clone().json(); } catch { /* ignore */ }
