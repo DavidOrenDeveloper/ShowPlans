@@ -210,6 +210,8 @@ export function levelOfPlan(id, plans, folders) {
 
 // ---------- קריאות לפונקציות השרת ----------
 export const fnUrl = (name) => `${CLOUD.url}/functions/v1/${name}`;
+export const fileUrl = (versionId, viaSupabase = false) => `${(!viaSupabase && CLOUD.files) || fnUrl('drive-download')}?v=${encodeURIComponent(versionId)}`;
+export const filesDirect = () => !!CLOUD.files;
 export async function authHeaders(extra = {}) {
   const { data: { session }, error } = await client().auth.getSession();
   if (!session && netErr(error)) throw new TypeError('Failed to fetch');

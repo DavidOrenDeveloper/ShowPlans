@@ -5,7 +5,7 @@ import * as db from './db.js';
 import * as PC from './pagecache.js';
 import * as S from './store.js';
 import * as UI from './ui.js';
-import { cloud, client, isCloud, isAdmin, levelOfFolder, levelOfPlan, callFn, authHeaders, fnUrl, loadGrants, fetchProfile, isFrozen, cloudFetch, blockedText, signedOut } from './cloud.js';
+import { cloud, client, isCloud, isAdmin, levelOfFolder, levelOfPlan, callFn, authHeaders, fileUrl, filesDirect, loadGrants, fetchProfile, isFrozen, cloudFetch, blockedText, signedOut } from './cloud.js';
 import * as diag from './diag.js';
 import { createItemSync } from './item-sync.js';
 import * as OVR from './overrides.js';
@@ -520,7 +520,7 @@ async function bgHandoff(ids) {
     const reg = await navigator.serviceWorker.ready;
     if (!reg.backgroundFetch) return false;
     const headers = await authHeaders();
-    const reqs = ids.map((id) => new Request(`${fnUrl('drive-download')}?v=${encodeURIComponent(id)}`, { headers }));
+    const reqs = ids.map((id) => new Request(fileUrl(id), { headers }));
     const total = ids.reduce((a, id) => a + (S.P.versions.get(id)?.size || 0), 0);
     const bid = `dl|${db.dbName()}|${Date.now()}`;
     const bf = await reg.backgroundFetch.fetch(bid, reqs, { title: tr('מוריד תוכניות ({0})', ids.length), icons: [{ src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png' }], downloadTotal: total });
@@ -554,7 +554,7 @@ async function onBgDone(okIds, failIds) {
   for (const id of [...okIds, ...failIds]) bgActive.delete(id);
   await refreshLocalFiles();
   for (const id of okIds) {
-    wanted.delete(id); handoffIds.delete(id);
+    wanted.delete(id); handoffIds.delete(id); dropPart(id);
     try { S.enqueueIndex(id); } catch { /* ignore */ }
     const r = await db.get('files', id).catch(() => null);
     for (const w of [...(bgWaiters.get(id) || [])]) w.resolve(r ? r.blob : null);
@@ -594,7 +594,9 @@ async function bgAbortAll() {
 }
 async function onLeaveForeground() {
   wakeOff();
-  const ids = [...wanted].filter((id) => !localFiles.has(id) && !bgActive.has(id));
+  for (const [id, p] of parts) if (p.got) savePart(id);
+  // הורדה ברקע מתחילה את הקובץ מאפס. מה שכבר ירד רובו נשאר בדף: אם הדפדפן יעצור אותו, הוא ימשיך מאותה נקודה בחזרה לאפליקציה
+  const ids = [...wanted].filter((id) => !localFiles.has(id) && !bgActive.has(id) && !((parts.get(id)?.got || 0) * 2 > (S.P.versions.get(id)?.size || Infinity)));
   if (!ids.length) return;
   if (await bgHandoff(ids)) {
     for (const id of ids) { if (ctrls.has(id)) { handoffIds.add(id); ctrls.get(id).abort(); } }
@@ -615,6 +617,53 @@ function initBgDownloads() {
   bgReconcile();
 }
 
+// ---------- המשך הורדה מהנקודה שבה נקטעה ----------
+// מה שכבר ירד נשמר, ובניסיון הבא מבקשים מהשרת רק את ההמשך (Range). כך קליטה חלשה לא מורידה את אותו קובץ שוב ושוב.
+const parts = new Map(); // versionId -> { drive, chunks, got }
+const partKey = (id) => 'part:' + id;
+const PART_DAYS = 7;
+async function savePart(id) {
+  const p = parts.get(id); if (!p || !p.got || p.saved === p.got) return;
+  const got = p.got; p.saved = got;
+  try { await db.put('meta', { key: partKey(id), drive: p.drive, blob: new Blob(p.chunks), at: Date.now() }); } catch { p.saved = 0; }
+}
+async function loadPart(id, drive) {
+  let p = parts.get(id);
+  if (!p) {
+    const r = await db.get('meta', partKey(id)).catch(() => null);
+    p = r?.blob?.size ? { drive: r.drive, chunks: [r.blob], got: r.blob.size, saved: r.blob.size } : null;
+  }
+  if (!p || p.drive !== drive) p = { drive, chunks: [], got: 0, saved: 0 };
+  parts.set(id, p);
+  return p;
+}
+async function dropPart(id) { parts.delete(id); try { await db.del('meta', partKey(id)); } catch { /* ignore */ } }
+async function cleanParts() {
+  try {
+    for (const k of await db.keys('meta')) {
+      if (!String(k).startsWith('part:')) continue;
+      const id = k.slice(5), r = await db.get('meta', k);
+      if (localFiles.has(id) || !S.P.versions.has(id) || Date.now() - (r?.at || 0) > PART_DAYS * 864e5) await db.del('meta', k);
+    }
+  } catch { /* ignore */ }
+}
+// בקשה אחת לקובץ. אם השירות החיצוני לא זמין – דרך Supabase
+async function requestFile(id, from, signal) {
+  const headers = await authHeaders(from ? { Range: `bytes=${from}-` } : {});
+  if (filesDirect()) {
+    try {
+      const r = await cloudFetch(fileUrl(id), { headers, signal });
+      if (r.ok || [401, 403, 404, 416].includes(r.status)) return r;
+      diag.warn('download', tr('שירות הקבצים לא זמין ({0}), מורידים דרך Supabase', r.status), { id });
+      r.body?.cancel().catch(() => {});
+    } catch (e) {
+      if (signal.aborted || cloud.blocked) throw e;
+      diag.warn('download', tr('שירות הקבצים לא זמין ({0}), מורידים דרך Supabase', e?.message || e), { id });
+    }
+  }
+  return cloudFetch(fileUrl(id, true), { headers, signal });
+}
+
 // quiet: בלי שבב התקדמות ובלי הודעת שגיאה (להורדה מרוכזת). מחזיר Blob או null.
 async function remoteFile(versionId, opts = {}) {
   const v = S.P.versions.get(versionId);
@@ -625,37 +674,58 @@ async function remoteFile(versionId, opts = {}) {
   if (document.visibilityState === 'hidden' && bgOK() && await bgHandoff([versionId])) return bgWaitFor(versionId);
   wanted.add(versionId); wakeOn();
   const pr = (async () => {
-    const ctrl = new AbortController(); ctrls.set(versionId, ctrl);
-    let reason = '';
-    const pb = !opts.quiet && UI.bgProgress ? UI.bgProgress(tr('מוריד: {0}', S.P.plans.get(v.planId)?.name || v.fileName || ''), { onCancel: () => { reason = 'user'; ctrl.abort(); } }) : null;
+    let ctrl, reason = '';
+    const pb = !opts.quiet && UI.bgProgress ? UI.bgProgress(tr('מוריד: {0}', S.P.plans.get(v.planId)?.name || v.fileName || ''), { onCancel: () => { reason = 'user'; ctrl?.abort(); } }) : null;
     let last = Date.now();
-    const watch = setInterval(() => { if (Date.now() - last > STALL_MS) { reason = 'stall'; ctrl.abort(); } }, 2000);
-    try {
-      const res = await cloudFetch(`${fnUrl('drive-download')}?v=${encodeURIComponent(versionId)}`, { headers: await authHeaders(), signal: ctrl.signal });
-      last = Date.now();
-      if (!res.ok) {
-        let j = null; try { j = await res.clone().json(); } catch { /* ignore */ }
-        const e = new Error(res.status === 404 ? tr('אין הרשאה או שהקובץ לא נמצא') : tr('ההורדה נכשלה (') + res.status + ')');
-        e.status = res.status; e.code = j?.error; e.step = j?.step; e.serverStatus = j?.status; e.detail = j?.message;
-        throw e;
-      }
-      const total = Number(res.headers.get('content-length')) || v.size || 0;
-      const chunks = []; let got = 0;
-      const reader = res.body.getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
+    const watch = setInterval(() => { if (Date.now() - last > STALL_MS) { reason = 'stall'; ctrl?.abort(); } }, 2000);
+    // ניסיון אחד: ממשיך מהנקודה שאליה הגענו
+    const attempt = async () => {
+      ctrl = new AbortController(); ctrls.set(versionId, ctrl); reason = ''; last = Date.now();
+      const p = await loadPart(versionId, v.driveId);
+      if (v.size && p.got > v.size) { p.chunks = []; p.got = 0; }
+      if (!v.size || p.got < v.size) {
+        const res = await requestFile(versionId, p.got, ctrl.signal);
         last = Date.now();
-        chunks.push(value); got += value.length;
-        if (pb && total) pb.set(tr('{0}MB מתוך {1}MB', Math.round((got / 1048576) * 10) / 10, Math.round((total / 1048576) * 10) / 10), Math.min(0.99, got / total));
+        if (!res.ok) {
+          if (res.status === 416) await dropPart(versionId);
+          let j = null; try { j = await res.clone().json(); } catch { /* ignore */ }
+          const e = new Error(res.status === 404 ? tr('אין הרשאה או שהקובץ לא נמצא') : tr('ההורדה נכשלה (') + res.status + ')');
+          e.status = res.status; e.code = j?.error; e.step = j?.step; e.serverStatus = j?.status; e.detail = j?.message;
+          throw e;
+        }
+        const cr = /bytes (\d+)-\d+\/(\d+)/.exec(res.headers.get('content-range') || '');
+        if (p.got && !(res.status === 206 && cr && Number(cr[1]) === p.got)) { p.chunks = []; p.got = 0; } // השרת שלח מההתחלה
+        const total = v.size || (cr ? Number(cr[2]) : Number(res.headers.get('content-length'))) || 0;
+        const reader = res.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          last = Date.now();
+          p.chunks.push(value); p.got += value.length;
+          if (pb && total) pb.set(tr('{0}MB מתוך {1}MB', Math.round((p.got / 1048576) * 10) / 10, Math.round((total / 1048576) * 10) / 10), Math.min(0.99, p.got / total));
+        }
       }
-      const blob = new Blob(chunks, { type: 'application/pdf' });
-      if (v.size && blob.size !== v.size) throw new Error(tr('הקובץ שהורד לא שלם, נסו שוב'));
+      const blob = new Blob(p.chunks, { type: 'application/pdf' });
+      if (v.size && blob.size !== v.size) { if (blob.size > v.size) await dropPart(versionId); throw new Error(tr('הקובץ שהורד לא שלם, נסו שוב')); }
+      return blob;
+    };
+    try {
+      let blob = null;
+      for (let from = 0; !blob;) {
+        try { blob = await attempt(); }
+        catch (e) { // נקטע אחרי שהתקדמנו: ממשיכים מאותה נקודה. בלי התקדמות – עוצרים
+          const got = parts.get(versionId)?.got || 0;
+          if (e?.status || reason === 'user' || handoffIds.has(versionId) || (ctrl.signal.aborted && reason !== 'stall') || !navigator.onLine || got <= from) throw e;
+          from = got;
+        }
+      }
       await db.put('files', { id: versionId, blob });
+      dropPart(versionId);
       localFiles.add(versionId); localSubs.forEach((f) => { try { f(); } catch { /* ignore */ } });
       S.enqueueIndex(versionId);
       return blob;
     } catch (e) {
+      await savePart(versionId);
       if (handoffIds.has(versionId)) { // האפליקציה יצאה מהחזית: ההורדה ממשיכה ברקע ואנחנו ממתינים לה
         const b = await bgWaitFor(versionId, (t, f) => pb?.set(t, f));
         if (b) return b;
@@ -777,7 +847,7 @@ export async function startSync() {
   S.hooks.purged = onPurged;
   S.hooks.remoteFile = remoteFile;
   S.hooks.isLocal = (id) => localFiles.has(id);
-  refreshLocalFiles();
+  refreshLocalFiles().then(cleanParts);
   initBgDownloads();
   S.hooks.guard = guard;
   window.addEventListener('online', () => { emitStatus(); syncClock(); schedulePull('check', 300); schedulePush(300); });
@@ -787,9 +857,10 @@ export async function startSync() {
   try {
     const sb = client();
     const ch = sb.channel('plans-sync');
-    for (const t of ['folders', 'plans', 'versions']) ch.on('postgres_changes', { event: '*', schema: 'public', table: t }, () => schedulePull(false, 700));
-    ch.on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, () => schedulePull(false, 400));
-    ch.on('postgres_changes', { event: '*', schema: 'public', table: 'user_overrides' }, () => { st.ovrAt = 0; schedulePull(false, 400); });
+    // select: ההודעה רק אומרת "משהו השתנה". את התוכן והתמונות הממוזערות מוריד pullAll, פעם אחת ורק אם חסרים במכשיר
+    for (const t of ['folders', 'plans', 'versions']) ch.on('postgres_changes', { event: '*', schema: 'public', table: t, select: ['id'] }, () => schedulePull(false, 700));
+    ch.on('postgres_changes', { event: '*', schema: 'public', table: 'items', select: ['id'] }, () => schedulePull(false, 400));
+    ch.on('postgres_changes', { event: '*', schema: 'public', table: 'user_overrides', select: ['id'] }, () => { st.ovrAt = 0; schedulePull(false, 400); });
     for (const t of ['grants', 'item_shares', 'author_shares']) ch.on('postgres_changes', { event: '*', schema: 'public', table: t }, () => { if (!isAdmin()) schedulePull('check', 500); }); // מנהל רואה הכול, הרשאות לא משנות מה יורד אליו
     ch.subscribe();
   } catch (e) { console.warn('realtime', e); }

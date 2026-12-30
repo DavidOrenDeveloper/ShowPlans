@@ -47,6 +47,16 @@ supabase link --project-ref yokgltxcmnfgwygvecnc
 supabase functions deploy drive-download drive-upload-session admin-users --no-verify-jwt
 ```
 
+## 4א. הורדת PDF בלי לנצל את מכסת Supabase (Cloudflare, חינם)
+1. ממציאים סיסמה ארוכה (לפחות 20 תווים, אותיות באנגלית וספרות).
+2. Supabase ← Edge Functions ← Secrets: מוסיפים `FILES_SECRET` עם הסיסמה הזו.
+3. GitHub ← Actions ← `deploy-supabase-functions` ← Run workflow.
+4. נרשמים ב-`dash.cloudflare.com` (מסלול Free) ← Workers ← יוצרים Worker חדש ← Edit code ← מדביקים את כל `cloudflare/files-worker.js` ← Deploy.
+5. באותו Worker ← Settings ← Variables and Secrets: מוסיפים Secret בשם `FILES_SECRET` עם **אותה** סיסמה.
+6. את כתובת ה-Worker (`https://….workers.dev`) כותבים ב-`js/config.js` בשדה `files`, ומעלים גרסה.
+
+אם ה-Worker לא זמין, האפליקציה מורידה דרך Supabase כמו קודם. בלי כתובת ב-`files` שום דבר לא משתנה.
+
 ## 5. מניעת השבתה אחרי שבוע
 ב-GitHub ← Settings ← Secrets and variables ← Actions: `SUPABASE_URL` ו-`SUPABASE_PUBLISHABLE_KEY`.
 הקובץ `.github/workflows/keepalive.yml` ירוץ פעם ביום. (GitHub מכבה workflows מתוזמנים אחרי ~60 יום בלי commit; אז מפעילים אותו ידנית בלשונית Actions.)

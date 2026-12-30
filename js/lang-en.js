@@ -1895,4 +1895,5 @@ export const EN = {
  "הענן חסום זמנית (מכסת השימוש נגמרה). הכל נשמר במכשיר ויסונכרן כשהענן יחזור": "The cloud is temporarily blocked (usage quota reached). Everything is saved on this device and will sync when it is back",
  "הענן חסום זמנית (מכסת השימוש נגמרה). אפשר יהיה להיכנס כשהוא יחזור. מה ששמור במכשיר לא נמחק.": "The cloud is temporarily blocked (usage quota reached). You can sign in when it is back. Nothing saved on this device was deleted.",
  "ההתחברות פגה. סגרו ופתחו את האפליקציה כדי להיכנס שוב. השינויים שמורים במכשיר": "Your sign-in expired. Close and reopen the app to sign in again. Your changes are saved on this device",
+ "שירות הקבצים לא זמין ({0}), מורידים דרך Supabase": "The file service is unavailable ({0}), downloading through Supabase",
 };

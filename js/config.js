@@ -3,4 +3,6 @@
 export const CLOUD = {
   url: 'https://yokgltxcmnfgwygvecnc.supabase.co',
   key: 'sb_publishable_hBZoHNl3YcjURUjrX6pRYg_7gpq-p5r',
+  // כתובת ה-Worker ב-Cloudflare שמוריד את קובצי ה-PDF מ-Drive בלי לעבור דרך Supabase (ראו SETUP.md). ריק = דרך Supabase, כמו קודם.
+  files: '',
 };
